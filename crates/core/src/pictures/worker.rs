@@ -30,7 +30,7 @@ use crate::images::format::inspect;
 use crate::images::{Image, ImageError, remove_unknown, write};
 use crate::pipeline::{Host, Pace, blocking, is_paused};
 use crate::store::pictures::{From, Full, IconJob, Outcome, Purpose, ThumbnailJob};
-use crate::store::{ContentSource, Store, StoreError};
+use crate::store::{ContentSource, FetchState, Store, StoreError};
 
 /// How many jobs run at a time, and how many while a refresh asks feeds. Each asks one after the other.
 const AT_ONCE: usize = 4;
@@ -160,7 +160,7 @@ impl Pictures {
     pub fn see(&self, cards: &[Uuid]) -> bool {
         let cards = &cards[..cards.len().min(MOST_IN_VIEW)];
         *self.view() = cards.to_vec();
-        !self.in_view.is_told() && !cards.is_empty()
+        !self.in_view.is_told(&mut self.in_view.calls()) && !cards.is_empty()
     }
 
     /// Like `work`, for the pictures of the cards in view, before all else. `news` is called at most every half a
@@ -246,8 +246,7 @@ impl Lane {
     }
 
     /// Tells a run that goes on that there may be more to do. False when there is none.
-    fn is_told(&self) -> bool {
-        let mut calls = self.calls();
+    fn is_told(&self, calls: &mut Calls) -> bool {
         calls.is_called = calls.is_running;
         if calls.is_running {
             self.called.notify_one();
@@ -348,9 +347,7 @@ impl<'a> Running<'a> {
     /// `None` while another one runs, which is told.
     fn start(lane: &'a Lane) -> Option<Self> {
         let mut calls = lane.calls();
-        calls.is_called = calls.is_running;
-        if calls.is_running {
-            lane.called.notify_one();
+        if lane.is_told(&mut calls) {
             return None;
         }
         calls.is_running = true;
@@ -553,12 +550,14 @@ impl<'a> Run<'a> {
         // `Pace` forgets them when the app ends. As in a refresh, a state that cannot be read keeps nobody
         // from asking.
         let paused = blocking(|| -> Result<HashSet<Host>, StoreError> {
-            let feeds = store.feeds()?.into_iter();
-            let paused = feeds.filter(|feed| {
-                let state = store.fetch_state(feed.id).unwrap_or_default();
+            let paused = store.pauses()?.into_iter().filter(|&(_, until)| {
+                let state = FetchState {
+                    paused_until: Some(until),
+                    ..FetchState::default()
+                };
                 is_paused(&state, now)
             });
-            Ok(paused.map(|feed| Host::of(&feed.url)).collect())
+            Ok(paused.map(|(url, _)| Host::of(&url)).collect())
         })?;
         Ok(Run {
             room: Arc::new(Room {
@@ -782,11 +781,17 @@ impl<'a> Run<'a> {
         teller: &mut Teller<'_, impl Fn()>,
     ) -> Result<Option<Next>, StoreError> {
         let Tools { store, places, .. } = &*self.pictures.tools;
-        // New feeds get their icon before that, and the user may turn off the pictures at any time.
         let is_thumbnail = matches!(waiting.front(), Some((_, Job::Thumbnail(_))));
-        if self.room.asked().is_over
-            || is_thumbnail && (self.lane.calls().is_called || !store.settings()?.list_pictures)
-        {
+        // New feeds get their icon before that.
+        let mut is_over = self.room.asked().is_over || is_thumbnail && self.lane.calls().is_called;
+        if !is_over && !self.lane.in_view && places.taken().in_view {
+            // It is woken for each picture meanwhile, so it reads nothing before this.
+            self.blocked = Some(Blocked::ByOthers);
+            return Ok(None);
+        }
+        // The user may turn off the pictures at any time.
+        is_over |= is_thumbnail && !store.settings()?.list_pictures;
+        if is_over {
             waiting.clear();
         }
         if waiting.is_empty() {
@@ -801,9 +806,6 @@ impl<'a> Run<'a> {
                 self.blocked = Some(Blocked::ByMinute);
                 return Ok(None);
             }
-        } else if places.taken().in_view {
-            self.blocked = Some(Blocked::ByOthers);
-            return Ok(None);
         }
         let mut at = 0;
         while let Some((host, job)) = waiting.get(at) {
@@ -811,14 +813,6 @@ impl<'a> Run<'a> {
             if (job.article()).is_some_and(|one| places.taken().articles.contains(&one)) {
                 self.blocked = Some(Blocked::ByOthers);
                 at += 1;
-                continue;
-            }
-            if let Job::Thumbnail(job) = job
-                && !store.is_open(job, self.since(), self.pictures.tools.now())?
-            {
-                // The background tells of its pictures later, and this list waits for them.
-                teller.is_news |= self.lane.in_view;
-                waiting.remove(at);
                 continue;
             }
             let place = match host {
@@ -838,6 +832,15 @@ impl<'a> Run<'a> {
                     }
                 },
             };
+            // Only now, because it asks the database, and most of a long list wait for the same host.
+            if let Job::Thumbnail(job) = job
+                && !store.is_open(job, self.since(), self.pictures.tools.now())?
+            {
+                // The background tells of its pictures later, and this list waits for them.
+                teller.is_news |= self.lane.in_view;
+                waiting.remove(at);
+                continue;
+            }
             let article = job.article().map(|article| places.article(article));
             if let Some(None) = article {
                 // The other run took it just now.
@@ -1420,7 +1423,7 @@ impl Asker {
                     asked.full_hosts.insert(Host::of(url));
                 }
                 Some(Full::Day) => asked.is_day_full = true,
-                // `next` keeps room for whoever runs, so this is rare, and the next look asks again.
+                // `next` keeps room for whoever runs, so this is only for a job that asks more than it should.
                 Some(Full::Minute) | None => {}
             }
         }

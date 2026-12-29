@@ -2105,17 +2105,13 @@ fn useless_pages_of_old_articles_end_only_the_asking_for_more_of_them() {
         t.save_thumbnail(job, &Outcome::Nothing, now()).unwrap();
     }
     assert!(t.wanted_in_view(&all[..20]).is_empty());
-    // One of the newest is asked, also when it has none either, and then the next.
-    for _ in 0..2 {
-        let jobs = t.thumbnails();
-        assert_eq!(jobs.len(), 1);
-        t.save_thumbnail(&jobs[0], &Outcome::Nothing, now())
-            .unwrap();
-    }
+    // They say nothing about the newest.
+    let jobs = t.thumbnails();
+    assert_eq!(jobs.len(), USELESS);
     // Pages with pictures open the way for the old ones too.
-    for n in 0..2 {
+    for (n, job) in (0..2).zip(&jobs) {
         let made = made(&format!("https://news.example/{n}.png"), n);
-        t.finish(&made);
+        t.save_thumbnail(job, &made, now()).unwrap();
     }
     assert!(!t.wanted_in_view(&all[..20]).is_empty());
 }
@@ -2226,14 +2222,13 @@ fn in_view_a_minute_and_a_day_have_limits() {
     assert_eq!(full.unwrap(), Some(Full::Minute));
     let background = t.start_request(feeds[0], Background("0.example"), 1, start);
     assert!(background.unwrap().is_some(), "it has its own");
-    let minute = SignedDuration::from_mins(1);
-    assert!(!t.has_minute_for(1, start + minute / 2).unwrap());
-    assert!(t.has_minute_for(200, start + minute).unwrap());
-    assert!(!t.has_minute_for(201, start + minute).unwrap());
+    assert!(!t.has_minute_for(1, start + MINUTE / 2).unwrap());
+    assert!(t.has_minute_for(200, start + MINUTE).unwrap());
+    assert!(!t.has_minute_for(201, start + MINUTE).unwrap());
     // A clock that is set back does not open it.
     assert!(!t.has_minute_for(1, start - HOUR).unwrap());
     for n in 200..3_000 {
-        assert!(ask(n, start + minute * (n / 200) as i32).is_some(), "{n}");
+        assert!(ask(n, start + MINUTE * (n / 200) as i32).is_some(), "{n}");
     }
     let late = start + HOUR;
     assert!(ask(0, late).is_none());
@@ -2246,10 +2241,9 @@ fn in_view_a_minute_and_a_day_have_limits() {
 fn in_view_a_feed_a_host_and_all_together_have_limits() {
     let t = TestStore::new();
     let feeds = feeds(6);
-    let minute = SignedDuration::from_mins(1);
     let start = now();
     let ask = |feed: Uuid, host, most, n: i32| {
-        let request = t.start_request(feed, InView(host), most, start + minute * (n / 200));
+        let request = t.start_request(feed, InView(host), most, start + MINUTE * (n / 200));
         request.unwrap()
     };
     for n in 0..600 {
@@ -2269,7 +2263,7 @@ fn in_view_a_feed_a_host_and_all_together_have_limits() {
     assert!(ask(feeds[1], "b.example", 1, 1_000).is_none(), "400 MB");
     // The background of the same feed and host has all of its own.
     let background = Background("a.example");
-    let request = t.start_request(feeds[0], background, 20 * MB, start + minute * 5);
+    let request = t.start_request(feeds[0], background, 20 * MB, start + MINUTE * 5);
     assert!(request.unwrap().is_some());
 }
 
@@ -2277,10 +2271,9 @@ fn in_view_a_feed_a_host_and_all_together_have_limits() {
 fn in_view_the_host_that_answered_counts_too() {
     let t = TestStore::new();
     let feeds = feeds(3);
-    let minute = SignedDuration::from_mins(1);
     let start = now();
     let ask = |n: usize, host: &str| {
-        let at = start + minute * (n / 200) as i32;
+        let at = start + MINUTE * (n / 200) as i32;
         t.start_request(feeds[n % 3], InView(host), 1, at).unwrap()
     };
     for n in 0..1_000 {

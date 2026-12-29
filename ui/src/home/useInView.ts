@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import type { Card } from "../api";
 import { useStable } from "../hooks/useStable";
 
@@ -10,16 +10,11 @@ const REST = 250;
  * that is over. The same cards are told once: what they still lack then is on its way or not to be had.
  */
 export function useInView(cards: Card[], look: (ids: string[]) => void) {
-  const isLooking = useRef(false);
-  const tell = useStable((ids: string[]) => {
-    if (ids.length > 0 || isLooking.current) look(ids);
-    isLooking.current = ids.length > 0;
-  });
-  const onRest = useStable(() => tell(cards.filter(({ thumbnail }) => !thumbnail).map(({ id }) => id)));
+  const onRest = useStable(() => look(cards.filter(({ thumbnail }) => !thumbnail).map(({ id }) => id)));
   const shown = cards.map(({ id }) => id).join(" ");
   useEffect(() => {
     const timer = setTimeout(onRest, REST);
     return () => clearTimeout(timer);
   }, [shown, onRest]);
-  useEffect(() => () => tell([]), [tell]);
+  useEffect(() => () => look([]), [look]);
 }

@@ -10,6 +10,7 @@ use feedstone_core::{
 };
 use jiff::Timestamp;
 use tauri::{AppHandle, Runtime, State};
+use uuid::Uuid;
 
 use crate::{
     api::{
@@ -417,8 +418,9 @@ pub fn pictures<R: Runtime>(
     app: AppHandle<R>,
     article_ids: Vec<String>,
 ) -> Answer<Vec<CardPictures>> {
-    let ids: Vec<_> = article_ids.iter().flat_map(|id| parse_id(id)).collect();
-    let cards = backend(&app)?.store.card_pictures(&ids)?;
+    let cards = backend(&app)?
+        .store
+        .card_pictures(&known_ids(&article_ids))?;
     Ok(cards.into_iter().map(CardPictures::from).collect())
 }
 
@@ -429,10 +431,14 @@ pub fn pictures_in_view<R: Runtime>(
     app: AppHandle<R>,
     article_ids: Vec<String>,
 ) -> Answer<Vec<CardPictures>> {
-    let ids = article_ids.iter().take(MOST_IN_VIEW);
-    let ids: Vec<_> = ids.flat_map(|id| parse_id(id)).collect();
-    let cards = backend(&app)?.see(&ids)?;
+    let ids = &article_ids[..article_ids.len().min(MOST_IN_VIEW)];
+    let cards = backend(&app)?.see(&known_ids(ids))?;
     Ok(cards.into_iter().map(CardPictures::from).collect())
+}
+
+/// Without what is no ID.
+fn known_ids(ids: &[String]) -> Vec<Uuid> {
+    ids.iter().flat_map(|id| parse_id(id)).collect()
 }
 
 #[tauri::command(async)]

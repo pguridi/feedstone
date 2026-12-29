@@ -245,6 +245,7 @@ export function useArticles(view: View, query: string) {
       () => {},
     );
   const look = useStable((ids: string[]) => {
+    if (ids.length === 0 && inView.current.length === 0) return;
     inView.current = ids;
     void addThumbnails(api.picturesInView(ids));
   });

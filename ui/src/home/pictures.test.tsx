@@ -7,7 +7,7 @@ import { ApiContext } from "../api/context";
 import { createSampleApi } from "../api/sample";
 import { languages } from "../feeds/testing";
 import {
-  card, goHome, goSaved, goSearch, home, later, manyArticles, openReader, pass, press, ready, rows, scroller, scrollTo, selectedRow, setUpBrowser, showMain,
+  card, goHome, goSaved, goSearch, home, later, manyArticles, manyCards, openReader, pass, press, ready, rows, scroller, scrollTo, selectedRow, setUpBrowser, showMain,
 } from "./testing";
 
 setUpBrowser();
@@ -20,21 +20,32 @@ const thumbnails = () => rows().filter(thumbnail);
 const shape = (row: Element) => [row.querySelector("button")!.className, row.querySelector("button")!.style.minHeight];
 const places = () => rows().map((row) => (row as HTMLElement).style.top);
 
-/** Home with these cards. What stands beside them changes when `arrive` says so, as when Rust fetched it. */
-function changing(cards: { priority?: Card[]; rest: Card[] }, layout = "one_list", changes: Partial<Api> = {}) {
+/** What Rust has fetched beside the cards, and who listens for it. */
+function fetching() {
   const now = new Map<string, CardPictures>();
   const told = new Set<() => void>();
-  const loadHome = vi.fn(async () => home({ priority: cards.priority ?? [], rest: cards.rest }));
-  const pictures = vi.fn(async (ids: string[]) => ids.flatMap((id) => now.get(id) ?? []));
-  const onPicturesChanged = (callback: () => void) => {
-    told.add(callback);
-    return () => told.delete(callback);
+  return {
+    pictures: vi.fn(async (ids: string[]) => ids.flatMap((id) => now.get(id) ?? [])),
+    listen: (callback: () => void) => {
+      told.add(callback);
+      return () => told.delete(callback);
+    },
+    fetched: (them: Pick<Card, "id" | "site" | "icon" | "thumbnail">[], shown: Partial<CardPictures>) => {
+      for (const { id, site, icon, thumbnail } of them) now.set(id, { id, site, icon, thumbnail, ...shown });
+    },
+    tell: () => act(async () => told.forEach((tell) => tell())),
   };
-  const { api, user } = showMain({ home: loadHome, pictures, onPicturesChanged, ...changes }, layout);
-  const arrive = (them: Card[], shown: Partial<CardPictures> = { icon: file("a"), thumbnail: file("b") }) => act(async () => {
-    for (const { id, site, icon, thumbnail } of them) now.set(id, { id, site, icon, thumbnail, ...shown });
-    told.forEach((tell) => tell());
-  });
+}
+
+/** Home with these cards. What stands beside them changes when `arrive` says so, as when Rust fetched it. */
+function changing(cards: { priority?: Card[]; rest: Card[] }, layout = "one_list", changes: Partial<Api> = {}) {
+  const { pictures, listen, fetched, tell } = fetching();
+  const loadHome = vi.fn(async () => home({ priority: cards.priority ?? [], rest: cards.rest }));
+  const { api, user } = showMain({ home: loadHome, pictures, onPicturesChanged: listen, ...changes }, layout);
+  const arrive = (them: Card[], shown: Partial<CardPictures> = { icon: file("a"), thumbnail: file("b") }) => {
+    fetched(them, shown);
+    return tell();
+  };
   return { api, user, arrive, pictures, loadHome };
 }
 
@@ -262,30 +273,19 @@ describe("news of pictures", () => {
 });
 
 describe("cards in view", () => {
-  const many = (count = 500, shown: Partial<Card> = {}) => Array.from({ length: count }, (_, i) => card(`${i}`, shown));
   /** A list whose cards get what `now` has, either with the answer or when `arrive` tells of it. */
   const looking = async (rest: Card[], changes: Partial<Api> = {}, layout = "one_list") => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    const now = new Map<string, CardPictures>();
-    const told = new Set<() => void>();
-    const answer = async (ids: string[]) => ids.flatMap((id) => now.get(id) ?? []);
-    const seen = vi.fn(answer);
-    const pictures = vi.fn(answer);
+    const { pictures, listen, fetched: put, tell } = fetching();
+    const seen = vi.fn((ids: string[]) => pictures.getMockImplementation()!(ids));
     const { api, user } = showMain({
-      home: async () => home({ rest }), pictures, picturesInView: seen,
-      onInViewChanged: (callback) => {
-        told.add(callback);
-        return () => told.delete(callback);
-      },
-      ...changes,
+      home: async () => home({ rest }), pictures, picturesInView: seen, onInViewChanged: listen, ...changes,
     }, layout);
     await screen.findAllByRole("listitem");
-    const fetched = (ids: string[], thumbnail: string | null = file("b")) => {
-      for (const id of ids) now.set(id, { id, site: "A site", icon: null, thumbnail });
-    };
-    const arrive = async (ids: string[]) => {
+    const fetched = (ids: string[]) => put(ids.map((id) => card(id)), { thumbnail: file("b") });
+    const arrive = (ids: string[]) => {
       fetched(ids);
-      await act(async () => told.forEach((tell) => tell()));
+      return tell();
     };
     return { api, user, seen, pictures, fetched, arrive };
   };
@@ -294,7 +294,7 @@ describe("cards in view", () => {
   const last = (seen: { mock: { calls: string[][][] } }) => seen.mock.calls.at(-1)![0]!;
 
   test.each(["one_list", "three_panes"])("in %s are told once the user rests, without those outside", async (layout) => {
-    const { seen } = await looking(many(), {}, layout);
+    const { seen } = await looking(manyCards(500), {}, layout);
     await rest();
     expect(seen).toHaveBeenCalledOnce();
     expect(last(seen)[0]).toBe("0");
@@ -315,7 +315,7 @@ describe("cards in view", () => {
   });
 
   test("that have a picture are not told, and nobody is asked for a full screen", async () => {
-    const cards = many();
+    const cards = manyCards(500);
     for (const one of cards.slice(0, 200)) one.thumbnail = file("b");
     const { seen } = await looking(cards);
     await rest();
@@ -330,7 +330,7 @@ describe("cards in view", () => {
   });
 
   test("get what is there with the answer, and the rest with the news, and nothing moves", async () => {
-    const { seen, pictures, fetched, arrive } = await looking(many());
+    const { seen, pictures, fetched, arrive } = await looking(manyCards(500));
     await scrollTo(5000);
     const middle = rows().slice(12, 14).map((row) => /Title (\d+)/.exec(row.textContent!)![1]!);
     fetched(middle);
@@ -370,7 +370,7 @@ describe("cards in view", () => {
   });
 
   test("are forgotten when another screen comes, and told again after it", async () => {
-    const { user, seen } = await looking(many());
+    const { user, seen } = await looking(manyCards(500));
     await rest();
     await user.click(screen.getByRole("button", { name: "Settings" }));
     expect(last(seen)).toEqual([]);
@@ -381,7 +381,7 @@ describe("cards in view", () => {
   });
 
   test("that cannot be asked for leave the list as it is", async () => {
-    await looking(many(), { picturesInView: () => Promise.reject("storage") });
+    await looking(manyCards(500), { picturesInView: () => Promise.reject("storage") });
     await rest();
     expect(rows().length).toBeGreaterThan(10);
   });
@@ -399,7 +399,7 @@ describe("cards in view", () => {
 
   test("are told in Saved, a search and the list of a feed too", async () => {
     vi.useRealTimers();
-    const some = many(3);
+    const some = manyCards(3);
     const { user, seen } = await looking(some, {
       saved: async () => ({ items: some.slice(0, 1), next: null }),
       articlesIn: async () => ({ items: some.slice(1), next: null, moment: "m" }),

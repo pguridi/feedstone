@@ -473,6 +473,15 @@ impl App {
         self.article(feed, &format!("http://{link}"), Some(&picture))
     }
 
+    /// So many articles, the oldest first, each with a picture on this host.
+    fn many(&self, feed: Uuid, host: &str, count: u32) -> Vec<Uuid> {
+        let one = |n| {
+            let (link, picture) = (format!("{host}/{n}"), format!("{host}/{n}.png"));
+            self.pictured(feed, &link, &picture, photo(n))
+        };
+        (0..count).map(one).collect()
+    }
+
     /// The server of this feed wants an hour without requests.
     fn pause(&self, feed: Uuid) {
         let state = FetchState {
@@ -851,10 +860,7 @@ async fn the_same_file_is_stored_once() {
 async fn turning_the_setting_off_stops_it_after_the_current_picture() {
     let app = App::new().await;
     let feed = app.follow_with_icon("news.example").await;
-    for n in 0..10 {
-        let picture = format!("news.example/{n}.png");
-        app.pictured(feed, &format!("news.example/{n}"), &picture, photo(n));
-    }
+    app.many(feed, "news.example", 10);
     let off = Settings {
         list_pictures: false,
         ..Settings::default()
@@ -1000,10 +1006,7 @@ impl App {
 async fn the_limit_of_a_day_holds_after_a_restart() {
     let app = App::new().await;
     let feed = app.follow_with_icon("news.example").await;
-    for n in 0..5 {
-        let picture = format!("news.example/{n}.png");
-        app.pictured(feed, &format!("news.example/{n}"), &picture, photo(n));
-    }
+    app.many(feed, "news.example", 5);
     // The icon took two, and three are left.
     app.fill(feed, 55);
     app.work().await;
@@ -1877,10 +1880,7 @@ async fn a_doubt_needs_an_answer_of_somebody_since_then() {
 async fn a_new_feed_does_not_wait_for_all_thumbnails() {
     let app = App::new().await;
     let feed = app.follow_with_icon("news.example").await;
-    for n in 0..15 {
-        let link = format!("news.example/{n}");
-        app.pictured(feed, &link, &format!("news.example/{n}.png"), photo(n));
-    }
+    app.many(feed, "news.example", 15);
     app.web.put("late.example/favicon.ico", logo(1));
     app.web.state().delay = Duration::from_millis(50);
     let late = Mutex::new(None);
@@ -2268,15 +2268,6 @@ fn a_thumbnail_above_40_kb_is_not_kept() {
 // In view
 
 impl App {
-    /// So many articles, the oldest first, each with a picture on this host.
-    fn many(&self, feed: Uuid, host: &str, count: u32) -> Vec<Uuid> {
-        let one = |n| {
-            let (link, picture) = (format!("{host}/{n}"), format!("{host}/{n}.png"));
-            self.pictured(feed, &link, &picture, photo(n))
-        };
-        (0..count).map(one).collect()
-    }
-
     /// The user scrolled to these cards and rests there, until all is done.
     async fn see(&self, cards: &[Uuid]) {
         if self.pictures.see(cards) {
