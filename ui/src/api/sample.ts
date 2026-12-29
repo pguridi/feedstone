@@ -115,6 +115,8 @@ export function createSampleApi(
   };
   let opensAtLogin = false;
   let lastLoad = 0;
+  /** How many versions were opened. */
+  let opened = 0;
 
   const feedOf = (item: Item) => feeds.find((feed) => feed.id === item.feed)!;
   const copies = (item: Item) => (item.also ? [item, item.also] : [item]);
@@ -318,7 +320,7 @@ export function createSampleApi(
     articleVersions: async (id) => versionsOf(find(id).versions),
     openVersion: async (id, version) => {
       const item = find(id);
-      textOf(item, version).isRead = true;
+      Object.assign(textOf(item, version), { isRead: true, opened: ++opened });
       return view(item, version);
     },
     compareVersions: async (id, from, to) => {

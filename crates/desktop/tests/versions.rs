@@ -7,7 +7,7 @@ use feedstone_core::{
     blocks::{Block, BlockKind, Inline},
     extract::metadata::Metadata,
     sources::Audio,
-    store::{NewItem, Saved, Store},
+    store::{NewItem, NewPage, Saved, Store},
 };
 use serde_json::{Value, json};
 use url::Url;
@@ -350,4 +350,47 @@ fn the_newest_text_takes_the_place_of_a_saved_one_and_the_ui_hears_of_it() {
         (&json!(true), &json!(null))
     );
     assert_eq!(setup.list(id)[1]["isSaved"], true);
+}
+
+/// The feed has the whole text, and the user always wants the page.
+#[test]
+fn a_page_that_fails_beside_its_saved_text_does_not_call_that_the_text_of_the_feed() {
+    let setup = Setup::new();
+    let feed = setup.feed("a.example");
+    setup.store.set_feed_full_page(feed, true).unwrap();
+    let link = "https://a.example/1";
+    let says = |text| NewItem {
+        link: Some(url(link)),
+        ..entry(feed, "a.example", text, link)
+    };
+    let id = setup.save(says("One lamp. "));
+    let stored = setup.store.article(id).unwrap().unwrap();
+    // All that the feed has, and more.
+    let lines = ["One lamp. More", "Only the page counts the windows."];
+    let paragraph = |line: &str| Block {
+        id: 0,
+        kind: BlockKind::Paragraph {
+            text: vec![Inline::Text(line.into())],
+        },
+    };
+    let page = NewPage {
+        loaded_for: stored.feed_version,
+        final_url: url(link),
+        metadata: Metadata::default(),
+        tags: vec![],
+        blocks: lines.map(paragraph).to_vec(),
+        text: lines.join("\n"),
+    };
+    setup.store.save_page(id, page).unwrap();
+    setup.store.set_saved(id, true).unwrap();
+    setup.save(says("Two lamps. "));
+
+    let changes = setup.app.changes();
+    setup.open(id);
+    common::until("the page failed", || setup.app.changes() > changes);
+    // As the UI asks after a change. To open it again would load again.
+    let args = json!({ "id": id, "asked": false });
+    let view = setup.app.call("open_article", args).unwrap();
+    assert!(view["blocks"].to_string().contains(lines[1]));
+    assert_eq!(view["missing"], "update", "{}", view["pageError"]);
 }

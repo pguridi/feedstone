@@ -476,7 +476,7 @@ What was found while building it, also for Task 6:
 
 ### Task 6: The reader
 
-**Files:** create `ui/src/reader/{Versions,Comparison}.tsx` with tests; change `Reader.tsx`, `Article.tsx`, the three translation files, the colours of the themes.
+**Files:** create `ui/src/reader/{Versions,Comparison}.tsx`, `useVersions.ts`, `changes.ts` and `looks.ts` with tests; change `Reader.tsx`, `Article.tsx`, the three translation files, the colours of the themes.
 
 Follow the mockup, variant A.
 
@@ -488,13 +488,23 @@ What the comparison gives:
 - `TooDifferent` also comes for more than 20,000 lines, which can have much in common. Its text should be true for both.
 - A line break inside a paragraph is a space. Each row of code is a line, with four spaces for a tab.
 
-- [ ] Failing tests: `nothing for one version`, `the line, the menu and its notes`, `an old version has a bar and no Save`, `a waiting version has a line with its reason`, `Show the newest`, `next and previous move the focus and stop at the ends`, `unchanged paragraphs fold and unfold`, `Escape closes one thing at a time`, `too little in common`, `the same words`, `what else changed in a line`, `the place in the text is kept`.
-- [ ] For screen readers: the names of the groups, the hidden words, and that `<del>` and `<ins>` have text on both sides.
-- [ ] `a text with tags in a comparison is shown as text`.
-- [ ] An article that changes while a comparison is open does not move it. The line appears after closing.
-- [ ] Contrast of at least 4.5 to 1 for removed, added and quiet text in each theme, as a test on the colours.
-- [ ] Look at 640 by 480 in Spanish, and with the largest letters.
-- [ ] `simplify`, tests, commit: `feat: see what changed in an article`
+- [x] Failing tests: `nothing for one version`, `the line, the menu and its notes`, `an old version has a bar and no Save`, `a waiting version has a line with its reason`, `Show the newest`, `next and previous move the focus and stop at the ends`, `unchanged paragraphs fold and unfold`, `Escape closes one thing at a time`, `too little in common`, `the same words`, `what else changed in a line`, `the place in the text is kept`.
+- [x] For screen readers: the names of the groups, the hidden words, and that `<del>` and `<ins>` have text on both sides.
+- [x] `a text with tags in a comparison is shown as text`.
+- [x] An article that changes while a comparison is open does not move it. The line appears after closing.
+- [x] Contrast of at least 4.5 to 1 for removed, added and quiet text in each theme, as a test on the colours.
+- [x] Look at 640 by 480 in Spanish, and with the largest letters.
+- [x] `simplify`, tests, commit: `feat: see what changed in an article`
+
+What differs from the mockup and the texts above, and what was found:
+
+- While a newer version waits, "2 versions" stands in its line too. Otherwise nobody could read the one that waits, or an earlier one.
+- The menu has no "See what changed", because it stands right beside it. "You read this one" is not said of the shown version.
+- New texts: `at`, `same_words`, `link_site`, `script`, `indent` and `failed`. `too_different` is also true for a text that is too long.
+- Rows of code that changed one after the other are one change.
+- **After an old version was opened, the reader asks for the article again.** Rust announces nothing then, and "See what changed" would go on comparing with the version from before.
+- **A saved text of a page is never called "the text from the feed"** when its page fails later: Rust answers `Missing::Update` for it.
+- Not done: a key for the next change. From a change, Shift+Tab leads back to the buttons.
 
 ### Task 7: The whole app
 

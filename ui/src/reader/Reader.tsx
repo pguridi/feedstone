@@ -46,6 +46,8 @@ export function Reader({ articleId, actions, onBack }: Props) {
   /** The same as `latest`, to compare an answer with before anything is touched. */
   const answered = useRef<Result>(undefined);
   const [attempt, setAttempt] = useState(0);
+  /** Asks for the article again, as after a change. */
+  const renew = useRef(() => {});
   /** The link with the focus, and the one that shows its address in the corner. */
   const pointed = useRef<{ focus?: ShowIn | null; shown?: ShowIn | null }>({});
   const corner = useRef<HTMLDivElement>(null);
@@ -84,6 +86,7 @@ export function Reader({ articleId, actions, onBack }: Props) {
       }
       loading = false;
     };
+    renew.current = () => void load(false);
     void load(true);
     // As when the full page arrives after its excerpt.
     const stop = api.onArticlesChanged(() => void load(false));
@@ -100,7 +103,7 @@ export function Reader({ articleId, actions, onBack }: Props) {
   const error = result?.error;
   const openFailed = failedIn === articleId;
   const shownId = article && articleId;
-  const { view, failed: versionFailed, actions: versions, step } = useVersions(articleId, result?.article, surface, edge);
+  const { view, failed: versionFailed, actions: versions, step } = useVersions(articleId, result?.article, surface, edge, renew);
   const viewId = `${titleId}-view`;
   const versionId = `${titleId}-version`;
 

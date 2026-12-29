@@ -35,8 +35,13 @@ const scrollTo = (scroller: HTMLElement, top: number) => {
   scroller.scrollTop = top;
 };
 
-/** An old version or a comparison over the article in `surface`, and the way back to the same place. */
-export function useVersions(articleId: string, article: ArticleView | undefined, surface: RefObject<HTMLElement | null>, edge: () => number) {
+/**
+ * An old version or a comparison over the article in `surface`, and the way back to the same place. `renew`
+ * asks for the article again.
+ */
+export function useVersions(
+  articleId: string, article: ArticleView | undefined, surface: RefObject<HTMLElement | null>, edge: () => number, renew: RefObject<() => void>,
+) {
   const api = useApi();
   const [shown, setShown] = useState<{ articleId: string; view: VersionView }>();
   const view = shown?.articleId === articleId ? shown.view : null;
@@ -102,7 +107,10 @@ export function useVersions(articleId: string, article: ArticleView | undefined,
     open: async ({ id, seenAt }) => {
       if (id === null) return;
       const article = await ask(api.openVersion(articleId, id));
-      if (article) show({ kind: "old", seenAt, article });
+      if (!article) return;
+      show({ kind: "old", seenAt, article });
+      // It is the last one that was read now, so "See what changed" compares with it.
+      renew.current();
     },
     compare: async (id) => {
       const [from, to] = article!.history.waiting?.id === id ? [null, id] : [id, null];

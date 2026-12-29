@@ -130,7 +130,8 @@ pub fn original(article: &Article) -> Option<&Url> {
 fn missing(article: &Article) -> Missing {
     if article.is_excerpt {
         Missing::Article
-    } else if article.feed_is_excerpt {
+    } else if article.feed_is_excerpt || article.text_source == ContentSource::Page {
+        // Also for a saved text of a page whose feed has a whole text by now.
         Missing::Update
     } else if article.feed_lacks_pictures {
         Missing::Pictures
@@ -731,7 +732,7 @@ mod tests {
             "done": false,
             "isExcerpt": false,
             "pageError": "timeout",
-            "missing": "page",
+            "missing": "update",
             "sources": [
                 { "title": "The feed", "discussion": "https://talk.example/1", "points": 7 },
             ],
@@ -801,6 +802,7 @@ mod tests {
         ] {
             let article = |page_unused| Article {
                 is_excerpt: shown,
+                text_source: ContentSource::Feed,
                 feed_is_excerpt: feed,
                 feed_lacks_pictures: lacks_pictures,
                 page_unused,
@@ -815,6 +817,13 @@ mod tests {
             let unusable = Some(PageError::Instead(Instead::Unusable));
             assert_eq!(of(article(true), None), (unusable, Some(expected)));
             assert_eq!(of(article(true), failed), (failed, Some(expected)));
+            // A saved text of the page, whatever its feed gives by now.
+            let saved = Article {
+                text_source: ContentSource::Page,
+                ..article(false)
+            };
+            let expected = if shown { expected } else { Missing::Update };
+            assert_eq!(of(saved, failed), (failed, Some(expected)));
         }
     }
 

@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import type { Api, ArticleView } from "@/api";
 import i18n from "@/i18n";
+import { tracksOf } from "@/player/tracks";
 import { article, line, lines, link, p, showReader, text, updated, updatedVersions, waiting, waitingVersions } from "./testing";
 
 beforeAll(() => {
@@ -342,4 +343,61 @@ test("a field that has the focus keeps it, and its Escape", async () => {
   // Another shortcut.
   fireEvent.keyDown(document.body, { key: "Escape", shiftKey: true });
   expect(screen.getByText("The old text")).toBeVisible();
+});
+
+test("what was opened last is what the article is compared with from then on", async () => {
+  let compareWith = "v2";
+  const api = fakes({
+    openArticle: async () => article({ ...shown, history: { ...updated, compareWith } }),
+    // As Rust, which remembers that it was read, and announces nothing.
+    openVersion: vi.fn(async (_id: string, version: string) => {
+      compareWith = version;
+      return old();
+    }),
+  });
+  showReader({}, api);
+  await openFirst();
+  await click("Back to the newest");
+  await click("See what changed");
+  await screen.findByText(/^What changed from/);
+  expect(api.compareVersions).toHaveBeenCalledWith("a1", "v1", null);
+});
+
+test("a comparison that a newer one replaced is no error", async () => {
+  let replace: (reason: string) => void = () => {};
+  const compareVersions = vi.fn()
+    .mockImplementationOnce(() => new Promise((_, reject) => { replace = reject; }))
+    .mockImplementationOnce(async () => {
+      replace("unknown");
+      return lines(line("paragraph", ["=The", "+ second", "= answer"]));
+    });
+  showReader(shown, fakes({ compareVersions }));
+  await click("See what changed");
+  await click("See what changed");
+  expect(await screen.findByText("second")).toBeVisible();
+  expect(compareVersions).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("a comparison has no links and asks for no pictures", async () => {
+  const src = "https://i.example/1";
+  const image = { id: 900, kind: { Image: { src, alt: "A pier", caption: [] } } };
+  showReader({ ...shown, images: [src], links: ["https://one.example/"], blocks: [p(link("https://one.example/", "go")), image] }, fakes());
+  await click("See what changed");
+  await screen.findByText(/^What changed from/);
+  expect(screen.queryByRole("link")).toBeNull();
+  expect(screen.queryByRole("img")).toBeNull();
+});
+
+test("a page that failed beside a saved text says so, together with the text that waits", async () => {
+  showReader({ ...shown, saved: true, pageError: "other_page", missing: "update", history: waiting("saved") }, fakes());
+  expect(await screen.findByText(/^This may be an older version/)).toBeVisible();
+  expect(screen.getByText(/^There is a newer version/)).toBeVisible();
+  expect(screen.getByText("The new text")).toBeVisible();
+});
+
+test("an old version has no sound to play, only the blocks that say there was some", () => {
+  const audio = { id: 901, kind: { Audio: {} } };
+  expect(tracksOf(article({ blocks: [audio], media: ["0000000a"] })).size).toBe(1);
+  expect(tracksOf(old({ blocks: [audio], media: [], episode: null })).size).toBe(0);
 });

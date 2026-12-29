@@ -9,6 +9,8 @@ export type SampleText = {
   seenAt: string;
   source: VersionInfo["source"];
   isRead: boolean;
+  /** Counts what was opened since the start, for the order. */
+  opened?: number;
   isSaved: boolean;
   blocks: Block[];
 };
@@ -106,7 +108,9 @@ export function historyOf({ texts, shown }: Versions, isSaved = false): ArticleH
   const newest = (found: SampleText[]) => found.toSorted((a, b) => a.seenAt.localeCompare(b.seenAt)).at(-1);
   const waiting = newest(texts.filter(({ seenAt }) => seenAt > now.seenAt));
   const earlier = texts.filter(({ seenAt }) => seenAt < now.seenAt);
-  const compared = waiting ?? newest(earlier.filter(({ isRead }) => isRead)) ?? newest(earlier);
+  const lastOpened = Math.max(...earlier.map(({ opened = 0 }) => opened));
+  const known = earlier.filter(({ isRead, opened = 0 }) => isRead && opened === lastOpened);
+  const compared = waiting ?? newest(known) ?? newest(earlier);
   return {
     count: texts.length > 1 ? texts.length : 0,
     updatedAt: earlier.length > 0 ? now.seenAt : null,
