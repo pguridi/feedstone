@@ -19,6 +19,10 @@ runs:
       with:
         tool: cargo-nextest@0.9.154
         fallback: none
+    # The tests make their folders there: on the drive of the checkout, which is faster than C.
+    - if: runner.os == 'Windows'
+      run: printf 'TMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      shell: bash
     # Apart from the run, so that one sees how long each takes.
     - run: cargo nextest run -p "$PACKAGE" --locked --no-run
       shell: bash
