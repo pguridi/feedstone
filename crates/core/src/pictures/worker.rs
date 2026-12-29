@@ -733,18 +733,27 @@ struct HostState {
     running: usize,
     /// Whether it did the last time. Until then one request must do, so that a broken server gets no more.
     has_answered: bool,
-    /// The feeds for which it failed. One of them may name what is broken, and others not.
+    /// The feeds for which it is closed since it failed. One of them may name what is broken, and others not.
     failed_for: HashSet<Uuid>,
-    /// For how many feeds since it answered.
-    failures: usize,
+    /// The feeds for which it failed since it answered. For some of them it may still be asked.
+    failures: HashSet<Uuid>,
     /// Whether it said that it gets too many requests.
     is_closed: bool,
 }
 
 impl HostState {
     fn is_closed_for(&self, feed: Uuid) -> bool {
-        self.is_closed || self.failures >= BROKEN || self.failed_for.contains(&feed)
+        self.is_closed || self.failures.len() >= BROKEN || self.failed_for.contains(&feed)
     }
+}
+
+/// What a request says about its host.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Heard {
+    Answer,
+    /// This file is broken. The same feed may ask for another one.
+    BrokenFile,
+    Broken,
 }
 
 /// Why a host cannot be asked.
@@ -825,15 +834,17 @@ impl Room {
     }
 
     /// Notes how a request for a feed ended.
-    fn heard(&self, host: &Host, feed: Uuid, is_broken: bool) {
+    fn heard(&self, host: &Host, feed: Uuid, heard: Heard) {
         let mut asked = self.asked();
         let state = asked.hosts.entry(host.clone()).or_default();
-        state.has_answered = !is_broken;
-        if is_broken {
-            // Two requests of one feed may fail at a time.
-            state.failures += usize::from(state.failed_for.insert(feed));
-        } else {
-            state.failures = 0;
+        state.has_answered = heard == Heard::Answer;
+        if heard == Heard::Answer {
+            state.failures.clear();
+            return;
+        }
+        state.failures.insert(feed);
+        if heard == Heard::Broken {
+            state.failed_for.insert(feed);
         }
     }
 
@@ -919,6 +930,24 @@ impl Asker {
         made.map_or_else(|| self.misses.end(), Found::Is)
     }
 
+    /// The feed loses an icon that shows nothing, from before such a one was refused. One that is good stays,
+    /// whatever its site answers.
+    async fn forget_blank(&self) -> Result<(), Miss> {
+        let store = &self.tools.store;
+        let old = blocking(|| store.icon_file(self.feed));
+        let Some(old) = old.map_err(|error| self.fail(error))? else {
+            return Ok(());
+        };
+        let path = self.tools.path(old);
+        // Without the file nothing can be said. `clean` finds out why it is away.
+        let is_blank =
+            off_thread(move || fs::read(path).is_ok_and(|bytes| small::is_blank(&bytes)));
+        if is_blank.await.unwrap_or(false) {
+            blocking(|| store.forget_icon(self.feed, old)).map_err(|error| self.fail(error))?;
+        }
+        Ok(())
+    }
+
     async fn icon(&mut self, job: &IconJob) -> Option<Outcome> {
         let offered = job.offered.iter();
         if job.offered_first
@@ -942,7 +971,13 @@ impl Asker {
                 return Some(made);
             }
         }
-        self.first(offered, square_icon).await
+        let made = self.first(offered, square_icon).await;
+        if made.is_none()
+            && let Err(miss) = self.forget_blank().await
+        {
+            self.misses.add(miss);
+        }
+        made
     }
 
     /// The picture that a page names in its head. An error when nobody may use it.
@@ -1054,33 +1089,38 @@ impl Asker {
         let answered = answered.and_then(|answer| answer.final_url.host_str());
         blocking(|| store.end_request(counted, answered, read.load(Ordering::Relaxed)))
             .map_err(|error| self.fail(error))?;
-        let leads_home = matches!(answer, Err(FetchError::BlockedAddress));
-        let answer = match answer {
+        // Only a redirect may lead home, and says nothing about the host. An icon has a few more candidates, maybe
+        // there.
+        let leads_home = self.is_icon && matches!(answer, Err(FetchError::BlockedAddress));
+        let (answer, heard) = match answer {
             Ok(answer) => {
                 pace.heard(url, &answer, began);
                 pace.heard_from_outside();
                 match answer.status {
-                    200..=299 => Ok(answer),
+                    200..=299 => (Ok(answer), Heard::Answer),
                     429 => {
                         self.room.close(&host);
-                        Err(Miss::Failed)
+                        (Err(Miss::Failed), Heard::Broken)
                     }
-                    500.. => Err(Miss::Failed),
-                    _ => Err(Miss::Nothing),
+                    // The site may only have lost this one. When it has too much to do, it says 503.
+                    500 if self.is_icon && !is_page => (Err(Miss::Failed), Heard::BrokenFile),
+                    500.. => (Err(Miss::Failed), Heard::Broken),
+                    _ => (Err(Miss::Nothing), Heard::Answer),
                 }
             }
-            Err(error) if is_silence(error, url) => Err(Miss::Unreached(Unreached {
-                host: host.clone(),
-                start,
-                end: Timestamp::now(),
-                known,
-            })),
-            Err(_) => Err(Miss::Nothing),
+            Err(error) if is_silence(error, url) => {
+                let unreached = Unreached {
+                    host: host.clone(),
+                    start,
+                    end: Timestamp::now(),
+                    known,
+                };
+                (Err(Miss::Unreached(unreached)), Heard::Broken)
+            }
+            Err(_) => (Err(Miss::Nothing), Heard::Answer),
         };
-        let is_broken = matches!(answer, Err(Miss::Failed | Miss::Unreached(_)));
-        // Only a redirect may lead home, and an icon has a few more candidates, maybe at the same host.
-        if !(leads_home && self.is_icon) {
-            self.room.heard(&host, self.feed, is_broken);
+        if !leads_home {
+            self.room.heard(&host, self.feed, heard);
         }
         drop(place);
         answer

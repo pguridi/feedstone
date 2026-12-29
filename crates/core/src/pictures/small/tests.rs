@@ -329,6 +329,131 @@ fn an_icon_that_is_not_square_stands_in_the_middle_of_a_transparent_square() {
     assert_eq!(icon_of(&png(&red(16, 4_000))).dimensions(), (64, 64));
 }
 
+/// The tile of an icon is white in both themes.
+#[test]
+fn a_white_drawing_without_a_ground_gets_a_dark_one() {
+    let on_the_left = |drawing, ground| move |x, _| if x < 32 { drawing } else { ground };
+    for white in [[255; 4], [240, 240, 240, 255]] {
+        for picture in [
+            draw(64, 64, on_the_left(white, CLEAR)),
+            // What is clear has a colour too.
+            draw(64, 64, on_the_left(white, [0, 0, 0, 20])),
+            draw(128, 128, |x, _| if x < 64 { white } else { CLEAR }),
+        ] {
+            let icon = icon_of(&png(&picture));
+            assert_color(&icon, (10, 10), white);
+            assert_eq!(icon.get_pixel(50, 10)[3], 255);
+            assert!(icon.get_pixel(50, 10)[0] < 80);
+        }
+    }
+    // Also above and below a wide one.
+    let wide = draw(64, 20, on_the_left([255; 4], CLEAR));
+    assert!(icon_of(&png(&wide)).get_pixel(10, 2)[0] < 80);
+}
+
+#[test]
+fn a_drawing_that_can_be_seen_on_white_keeps_its_clear_ground() {
+    let yellow = [255, 255, 0, 255];
+    for color in [RED, yellow, [0, 0, 0, 255], [220, 220, 220, 255]] {
+        // White with a little of that colour.
+        let picture = draw(64, 64, |x, y| match (x, y) {
+            (0..32, 0..4) => color,
+            (0..32, _) => [255; 4],
+            _ => CLEAR,
+        });
+        assert_color(&icon_of(&png(&picture)), (50, 50), CLEAR);
+    }
+}
+
+/// A line of 32 pixels, which is fewer than one in 100.
+#[test]
+fn a_thin_drawing_keeps_the_ground_it_can_be_seen_on() {
+    let black = [0, 0, 0, 255];
+    let line = |ground: fn(u32, u32) -> [u8; 4]| {
+        draw(64, 64, move |x, y| match (x, y) {
+            (16..48, 30) => black,
+            _ => ground(x, y),
+        })
+    };
+    let on_clear = icon_of(&png(&line(|_, _| CLEAR)));
+    assert_color(&on_clear, (2, 2), CLEAR);
+    let on_white = icon_of(&png(&line(|_, _| [255; 4])));
+    assert_color(&on_white, (2, 2), [255; 4]);
+    // A white tile whose corners are clear.
+    let on_tile = icon_of(&png(&line(|x, y| {
+        let is_corner = !(8..56).contains(&x) && !(8..56).contains(&y);
+        if is_corner { CLEAR } else { [255; 4] }
+    })));
+    assert_color(&on_tile, (2, 2), CLEAR);
+    for icon in [on_clear, on_white, on_tile] {
+        assert_color(&icon, (20, 30), black);
+    }
+}
+
+/// Most of it could not be seen otherwise.
+#[test]
+fn a_white_drawing_with_a_little_colour_gets_a_dark_ground() {
+    let picture = draw(64, 64, |x, y| match (x, y) {
+        (10..14, 10..14) => RED,
+        (0..24, _) => [255; 4],
+        _ => CLEAR,
+    });
+    assert!(icon_of(&png(&picture)).get_pixel(50, 10)[0] < 80);
+}
+
+#[test]
+fn a_white_drawing_that_is_half_clear_gets_a_dark_ground() {
+    let glass = [255, 255, 255, 115];
+    let icon = icon_of(&png(&draw(
+        64,
+        64,
+        |x, _| if x < 32 { glass } else { CLEAR },
+    )));
+    assert!(icon.get_pixel(50, 10)[0] < 80);
+    assert!(icon.get_pixel(10, 10)[0] > 130);
+}
+
+/// It is hard to see, and that is no reason to take it away.
+#[test]
+fn a_pale_drawing_on_white_is_kept() {
+    let pale = [232, 232, 232, 255];
+    let picture = draw(64, 64, |x, _| if x < 32 { pale } else { [255; 4] });
+    assert_color(&icon_of(&png(&picture)), (10, 10), pale);
+}
+
+/// Each limit is a share of the picture, and the square copy of a wide one has more pixels.
+#[test]
+fn what_was_accepted_is_never_blank() {
+    let first = |count: u32, color| move |x, y| if y == 0 && x < count { color } else { CLEAR };
+    let black = [0, 0, 0, 255];
+    let white = [255; 4];
+    for (width, height, count, color) in [
+        (64, 16, 3, black),
+        (16, 64, 3, black),
+        (64, 16, 11, [238, 238, 238, 255]),
+        (64, 16, 11, white),
+        (64, 64, 41, white),
+    ] {
+        let made = icon(&png(&draw(width, height, first(count, color)))).unwrap();
+        assert!(!is_blank(&made.bytes), "{width} by {height}, {color:?}");
+    }
+    assert!(is_blank(&png(&draw(64, 64, |_, _| white))));
+    assert!(is_blank(&png(&draw(64, 64, |_, _| CLEAR))));
+    assert!(!is_blank(b"damaged"));
+}
+
+/// Then the next one is tried, or there is a letter.
+#[test]
+fn an_icon_that_shows_nothing_is_refused() {
+    for color in [CLEAR, [255; 4], [250, 250, 250, 255], [255, 255, 255, 10]] {
+        assert!(
+            icon(&png(&draw(64, 64, |_, _| color))).is_none(),
+            "{color:?}"
+        );
+    }
+    assert!(icon(&png(&draw(64, 20, |_, _| [255; 4]))).is_none(), "wide");
+}
+
 #[test]
 fn each_limit_of_a_thumbnail_holds_on_both_sides() {
     let accepted = |width, height| thumbnail(&png(&red(width, height))).is_some();
@@ -773,7 +898,8 @@ fn damaged_pictures_never_panic() {
                     if let Some(picture) = decode(&bytes, fits) {
                         read += 1;
                         assert!(make_thumbnail(picture.clone()).is_some());
-                        assert!(make_icon(picture).is_some());
+                        // One that lost its colours shows nothing, and gives none.
+                        let _ = make_icon(picture);
                     }
                 }
                 // Damage that nothing gets past would show nothing.

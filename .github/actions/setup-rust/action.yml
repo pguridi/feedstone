@@ -1,0 +1,20 @@
+name: Set up Rust
+description: Installs Rust, and brings back the compiled dependencies of an earlier run. Only for jobs that test and lint, never for one that builds, signs or publishes the app.
+
+inputs:
+  components:
+    description: More parts of the toolchain, with commas between them.
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - run: rustup toolchain install stable --profile minimal ${COMPONENTS:+--component "$COMPONENTS"}
+      shell: bash
+      env:
+        COMPONENTS: ${{ inputs.components }}
+    # Only what was merged is saved, and no programs.
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        save-if: ${{ github.ref == 'refs/heads/develop' }}
+        cache-bin: false

@@ -942,8 +942,9 @@ async fn a_server_that_hardly_sends_anything_is_given_up() {
         (answer(206, head, b"ID3"), Then::Drip)
     })
     .await;
-    // It would take a day, so the short limit makes no difference on a slow computer.
-    let fetcher = allowing(&url).https_only(Duration::from_secs(6));
+    // It would take a day, so the short limit makes no difference on a slow computer. The answer has to
+    // begin in a third of it, and more than one byte has to come.
+    let fetcher = allowing(&url).https_only(Duration::from_secs(3));
     let media = media_with(fetcher);
     media.open(1, key(1), url, None).unwrap();
     let key = key(1);

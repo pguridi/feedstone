@@ -256,6 +256,40 @@ fn a_feed_takes_its_title_and_site_once() {
     assert!(t.store.feeds().unwrap().is_empty());
 }
 
+/// An import and the catalogue give the site before the feed is read, and its icon comes from there.
+#[test]
+fn a_feed_that_names_no_site_keeps_the_one_that_is_known() {
+    let t = TestStore::new();
+    let site = url("https://site.example/");
+    let link = url("https://feeds.example/a");
+    let feed = t.store.add_feed(&link, "", Some(&site)).unwrap();
+    // Its own address counts as none.
+    for named in [None, Some(&link)] {
+        t.store.fill_feed(feed, "", named).unwrap();
+        assert_eq!(t.info(feed).site, Some(site.clone()));
+    }
+    t.store.fill_feed(feed, "Title", Some(&link)).unwrap();
+    assert_eq!(t.info(feed).own_title, "Title");
+    assert_eq!(t.info(feed).site, Some(site.clone()));
+    // Also when the user adds it again, and when it was removed.
+    t.store.add_feed(&link, "Title", None).unwrap();
+    t.store.remove_feed(feed).unwrap();
+    t.store.add_feed(&link, "Title", None).unwrap();
+    assert_eq!(t.info(feed).site, Some(site));
+}
+
+/// Anybody can write such a file.
+#[test]
+fn the_site_that_a_feed_names_wins_over_the_one_of_a_file() {
+    let t = TestStore::new();
+    let link = url("https://feeds.example/a");
+    let wrong = url("https://wrong.example/");
+    let feed = t.store.add_feed(&link, "", Some(&wrong)).unwrap();
+    let own = url("https://own.example/");
+    t.store.fill_feed(feed, "Title", Some(&own)).unwrap();
+    assert_eq!(t.info(feed).site, Some(own));
+}
+
 fn chosen() -> FeedOptions {
     FeedOptions {
         private: true,

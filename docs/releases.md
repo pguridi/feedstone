@@ -210,9 +210,9 @@ After a release, dev builds count towards the next patch version until `Cargo.to
 
 `.github/workflows/release.yml` runs these jobs. Runs on the same branch wait for each other.
 
-1. `ci`: everything a pull request runs. Nothing is built for release if it fails.
+1. `ci`: everything a pull request runs, and the tests named `heavy_` on all three systems. Nothing is built for release if it fails.
 2. `plan`: checks that the channel has its key, and decides the version (`scripts/release.mjs`). When it refuses, the run ends.
-3. `build`: builds the app and its dmg without any secret, and checks them (`scripts/check-app.sh`).
+3. `build`: builds the app and its dmg without any secret and without a cache, and checks them (`scripts/check-app.sh`).
 4. `sign`: the only job with a key, that of its own channel. It installs only the signer (`scripts/signer/`), signs the package together with its version, and checks the result against the public key in the app.
 5. `publish`: the only job that may write to the repo (`scripts/publish.sh`). For dev it then moves the feed, and deletes all but the newest 5 dev builds.
 

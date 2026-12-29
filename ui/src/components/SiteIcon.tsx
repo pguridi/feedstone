@@ -21,7 +21,8 @@ export function SiteIcon({ file, name, size }: { file: string | null; name: stri
       file={file}
       data-icon
       aria-hidden
-      // White in both themes, so that a dark drawing can be seen. One of 16 pixels does not grow, or it would blur.
+      // White in both themes, so that a dark drawing can be seen. Rust relies on it: `small.rs` gives a white
+      // drawing a dark ground. One of 16 pixels does not grow, or it would blur.
       className={cn(className, "bg-white object-scale-down ring-1 ring-foreground/12")}
     >
       <Letter name={name} className={className} />

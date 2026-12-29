@@ -1717,7 +1717,7 @@ mod tests {
     }
 
     #[test]
-    fn a_huge_text_is_read_once() {
+    fn heavy_a_huge_text_is_read_once() {
         let line = "word ".repeat(1_000_000);
         let long = |end: &str| vec![paragraph(&format!("{line}{end}"))];
         let many = |end: &str| {
@@ -2290,7 +2290,7 @@ mod tests {
 
     /// The four pairs of the plan.
     #[test]
-    fn hostile_pairs_with_other_words_take_few_steps() {
+    fn heavy_hostile_pairs_with_other_words_take_few_steps() {
         for (lines, words) in [(2_000, 400), (50_000, 12), (400, 2_000), (1, 800_000)] {
             let (old, new) = (
                 numbered(lines, words, 0),
@@ -2305,7 +2305,7 @@ mod tests {
 
     /// The words are the same, so each line looks like the others.
     #[test]
-    fn hostile_pairs_with_the_same_words_end() {
+    fn heavy_hostile_pairs_with_the_same_words_end() {
         let mut dice = Dice(3);
         for (lines, words) in [(19_999, 12), (40, 2_000), (1, 100_000)] {
             let mut shuffled = |lines, words| {
@@ -2328,7 +2328,7 @@ mod tests {
     }
 
     #[test]
-    fn without_steps_the_rest_is_shown_whole() {
+    fn heavy_without_steps_the_rest_is_shown_whole() {
         let mut dice = Dice(5);
         let mut words: Vec<_> = (0..20_000).map(|word| format!("w{word}")).collect();
         let before = paragraph(&words.join(" "));
@@ -2498,7 +2498,7 @@ mod tests {
 
     /// Texts full of signs that sit on others, join them, or show nothing.
     #[test]
-    fn strange_signs_are_never_lost() {
+    fn heavy_strange_signs_are_never_lost() {
         let signs = [
             "a",
             "b",
@@ -2703,7 +2703,7 @@ mod tests {
 
     /// Each part of one link has the same host, which can be as long as a page.
     #[test]
-    fn a_long_host_is_compared_once() {
+    fn heavy_a_long_host_is_compared_once() {
         let text = |last: &str| {
             let parts = (0..150_000).flat_map(|_| {
                 let styled = Inline::Sup(text("a"));
@@ -2989,7 +2989,7 @@ mod tests {
 
     /// To find the links, the parts of a text have to weigh as much as the whole, whatever they are.
     #[test]
-    fn random_links_are_found() {
+    fn heavy_random_links_are_found() {
         let signs = [
             "harbour", "a", "5", "-", " ", " ", ". ", "\u{301}", "\u{200d}", "\u{200b}",
             "\u{202e}", "\u{7}", "\u{2800}", "👩", "灯", "、", "“", "’", "ไ", "\u{a0}",

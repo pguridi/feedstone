@@ -2040,6 +2040,26 @@ fn a_feed_names_its_picture() {
     }
 }
 
+/// Medium gives its own logo to whoever has none, also on an address of their own.
+#[test]
+fn the_logo_of_medium_is_no_picture_of_a_feed() {
+    let named = |address: &str| {
+        let image = format!("<image><url>{address}</url></image>");
+        parse(&rss(&image)).unwrap().picture
+    };
+    for host in ["cdn-images-1.medium.com/proxy", "miro.medium.com"] {
+        let logo = format!("https://{host}/1*TGH72Nnw24QL3iV9IOm4VA.png");
+        assert_eq!(named(&logo), None, "{logo}");
+    }
+    let own = "https://cdn-images-1.medium.com/proxy/1*abc.png";
+    assert_eq!(named(own), Some(url(own)));
+    // Another picture of the same feed still counts.
+    let both = atom(&format!(
+        "<logo>https://miro.medium.com/1*TGH72Nnw24QL3iV9IOm4VA.png</logo><icon>{own}</icon>"
+    ));
+    assert_eq!(parse(&both).unwrap().picture, Some(url(own)));
+}
+
 /// A feed can write anything there, and it must not cost its articles.
 #[test]
 fn a_feed_names_only_a_picture_of_the_web() {
