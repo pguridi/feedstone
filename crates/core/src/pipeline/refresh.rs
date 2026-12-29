@@ -1057,7 +1057,7 @@ impl Asker<'_> {
         // address that leads there, that is the answer already. One that never worked and stopped itself got
         // the question above.
         if started.interval.is_none() {
-            self.store.follow_again(settled, parsed.site.as_ref())?;
+            blocking(|| self.store.follow_again(settled, parsed.site.as_ref()))?;
         }
         let started = self.store.fetch_state(settled)?;
         if let Err(error) = self.check_known(settled, &started, &parsed) {

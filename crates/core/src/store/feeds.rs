@@ -219,19 +219,20 @@ impl Store {
     /// only while there is none. Comes before `save_items`, so that the first articles are indexed with the title.
     pub fn fill_feed(&self, id: Uuid, title: &str, site: Option<&Url>) -> Result<(), StoreError> {
         let mut conn = self.conn();
-        // It is told after each fetch, and nearly every feed has both.
-        let lacks = "SELECT 1 FROM feed WHERE id = ?1 AND (title = '' OR ?2 AND site IS NULL)";
-        let lacks = conn
-            .prepare_cached(lacks)?
-            .exists(params![Id(id), site.is_some()])?;
-        if !lacks {
-            return Ok(());
-        }
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let own = address(&tx, id)?;
+        let own = address(&conn, id)?;
         let site = site.zip(own);
         let site = site.and_then(|(site, own)| shown_site(site, &own));
         let site = site.as_ref().map(Url::as_str);
+        // It is told after each fetch, and nearly every feed has both.
+        let lacks = "SELECT 1 FROM feed
+            WHERE id = ?1 AND (title = '' AND ?2 <> '' OR site IS NULL AND ?3 IS NOT NULL)";
+        if !conn
+            .prepare_cached(lacks)?
+            .exists(params![Id(id), title, site])?
+        {
+            return Ok(());
+        }
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let filled = tx.execute(
             "UPDATE feed SET title = ?2, site = ifnull(?3, site)
              WHERE id = ?1 AND title = '' AND ?2 <> ''",
@@ -239,11 +240,8 @@ impl Store {
         )?;
         if filled > 0 {
             search::renamed(&tx, id)?;
-        } else if site.is_some() {
-            tx.execute(
-                "UPDATE feed SET site = ?2 WHERE id = ?1 AND site IS NULL",
-                params![Id(id), site],
-            )?;
+        } else {
+            fill_site(&tx, id, site)?;
         }
         tx.commit()?;
         Ok(())
@@ -576,7 +574,9 @@ pub(super) fn start_subscription(
         forget_host(tx, feed)?;
         remove_places(tx, feed, &now)?;
     }
-    if !start_anew(tx, feed, site)? && starts > 0 {
+    // First, because the state says whether it has stopped.
+    start_anew(tx, feed, site)?;
+    if starts > 0 {
         forget_state(tx, feed)?;
     }
     Ok(starts > 0)
@@ -712,6 +712,16 @@ pub(crate) fn shown_site(site: &Url, feed: &Url) -> Option<Url> {
     let mut site = without_login(site.clone());
     site.set_fragment(None);
     (!is_spelling_of(&site, feed) && !looks_private(&site)).then_some(site)
+}
+
+/// Gives a feed this site, from `shown_site`, if it has none.
+pub(super) fn fill_site(
+    conn: &Connection,
+    feed: Uuid,
+    site: Option<&str>,
+) -> rusqlite::Result<usize> {
+    conn.prepare_cached("UPDATE feed SET site = ?2 WHERE id = ?1 AND site IS NULL")?
+        .execute(params![Id(feed), site])
 }
 
 /// A name that the user gives a feed or a folder, as it can stand in a file. It can be empty.
