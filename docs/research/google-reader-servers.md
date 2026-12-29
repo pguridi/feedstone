@@ -83,6 +83,25 @@ It took out `utm_*`, `fbclid`, `gclid`, `mc_cid`, `mc_eid`, `_hsenc`, `mtm_campa
 
 **FreshRSS changes titles.** `&`, `<` and `>` become the wide `＆`, `＜` and `＞`, and in names of feeds also `"` becomes `＂` and `/` becomes `／`. Names of folders stay as sent. Miniflux gives plain characters, also `<b>` in a title. Both leave tags in names of folders, and signs for the direction of text in titles.
 
+**On FreshRSS a feed can mark its own articles.** It writes the categories of an entry into `categories`, behind its own marks and without a sign that they come from the feed. An entry with `<category>user/-/state/com.google/starred</category>` then looks exactly like one with a star. The same goes for `.../read`, for `user/1/...`, and for `term` in Atom. A `scheme` or `domain` is left out, so that split in two it is only `starred`. Miniflux leaves out the categories of a feed.
+
+The lists of IDs are right on both: `s=.../starred`, and `s=.../reading-list` with `xt=.../read`, have only what the user marked. In the article itself there is no safe sign. `it` and `xt` change nothing in `stream/items/contents`. The samples are `items-forged.json` and `ids-forged-*.json`, where `/m/5`, `/m/9` and `/m/3` were starred by hand, and `/m/5` and `/m/1` read.
+
+**Titles differ in more than the wide characters.** In the feeds `titles.xml` and `words.xml`, with the answers in `items-titles.json`:
+
+| In the feed | FreshRSS | Miniflux |
+|---|---|---|
+| RSS, `&#8217;` encoded twice or in CDATA | stays `＆#8217;` | `’` |
+| Atom, `type="html"` with `<em>` and `&#8217;` | without tags, `’` | with tags, `&#8217;` |
+| Atom, `type="xhtml"` with `<b>` | without tags | with tags |
+| no title, or an empty one | the text, cut after 75 characters, with `…` | the text, cut after 100, with `…` |
+| 600 or 999 characters | whole | whole |
+| no date | when it was loaded | when it was loaded |
+| the title is corrected later | corrected | corrected |
+| the date is moved later | moved | **stays** |
+
+**FreshRSS asks no address at home** unless it is in `INTERNAL_HOST_ALLOWLIST`: adding such a feed gives 400.
+
 **Miniflux answers 401 when a form has more than 10,000 values** (9,998 IDs, `T` and `output`). That looks like a refused login. Our groups of 100 and 250 are far below.
 
 **FreshRSS keeps fewer articles than we thought.** Its settings after the installation say 3 months, at most 200 for each feed, at least 50, never a starred one, but unread ones too. In the trial nothing was deleted, not even after a feed shrank from 10,050 articles to 5, so when it cleans up is not known.
