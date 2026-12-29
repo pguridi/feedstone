@@ -186,6 +186,7 @@ impl Updates {
             max_bytes,
             etag: None,
             last_modified: None,
+            read: None,
         };
         match self.options.fetcher.get_bytes(request).await? {
             Response {

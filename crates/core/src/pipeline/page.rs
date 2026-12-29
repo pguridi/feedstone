@@ -68,6 +68,7 @@ pub async fn load_full(
         max_bytes: MAX_PAGE_BYTES,
         etag: None,
         last_modified: None,
+        read: None,
     };
     let mut turn = pace.turn(&link, None).await;
     // Opening an article is no wish to disturb the site, unlike a click on refresh.

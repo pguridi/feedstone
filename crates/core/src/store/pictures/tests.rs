@@ -447,6 +447,94 @@ fn only_the_20_newest_of_followed_feeds() {
     assert!(t.wanted().is_empty());
 }
 
+/// Its file was lost, or it is from before there were pictures.
+#[test]
+fn a_saved_article_without_its_picture_is_asked_however_old() {
+    let t = TestStore::new();
+    let feed = t.news();
+    let name = |number| {
+        let address = format!("https://news.example/{number}.png");
+        t.save(naming(entry(feed, number), &address))
+    };
+    let old = [1, 2, 3].map(name);
+    for number in 4..=23 {
+        name(number);
+    }
+    let wanted = || {
+        let jobs = t.thumbnails();
+        jobs.iter().map(|job| job.article).collect::<Vec<_>>()
+    };
+    assert_eq!(wanted().len(), 20);
+    t.set_saved(old[1], true).unwrap();
+    assert_eq!(wanted().len(), 21);
+    assert_eq!(wanted()[20], old[1], "after the new ones");
+    let job = t.thumbnails().pop().unwrap();
+    t.save_thumbnail(&job, &made("https://news.example/2.png", 7), now())
+        .unwrap();
+    assert_eq!(wanted().len(), 20);
+    t.forget_files(&HashSet::from([[7; 32]])).unwrap();
+    assert_eq!(wanted().len(), 21);
+}
+
+/// The user saves a story, and what it shows is the article of another feed.
+#[test]
+fn what_an_old_saved_story_shows_is_asked_for() {
+    let t = TestStore::new();
+    let talk = t.follow("https://talk.example/feed", None);
+    let mut item = entry(talk, 1);
+    item.link = Some(url("https://news.example/1"));
+    item.origin = Some(url("https://talk.example/"));
+    let story = t.save(item);
+    let news = t.news();
+    let shown = t.save(naming(entry(news, 1), "https://news.example/1.png"));
+    for number in 2..=21 {
+        t.save(naming(
+            entry(news, number),
+            &format!("https://news.example/{number}.png"),
+        ));
+    }
+    let is_wanted = || t.thumbnails().iter().any(|job| job.article == shown);
+    assert!(!is_wanted());
+    t.set_saved(story, true).unwrap();
+    assert!(is_wanted());
+}
+
+#[test]
+fn old_saved_articles_do_not_change_what_a_logo_is() {
+    let t = TestStore::new();
+    let feed = t.news();
+    let logo = "https://news.example/logo.png";
+    // Five of the newest name it, which is no more than a quarter. With those before, it would be more.
+    for number in 1..=30 {
+        let article = match number {
+            1..=10 | 26.. => naming(entry(feed, number), logo),
+            _ => entry(feed, number),
+        };
+        let article = t.save(article);
+        if number <= 10 {
+            t.set_saved(article, true).unwrap();
+        }
+    }
+    let jobs = t.thumbnails();
+    let with_logo =
+        |job: &&ThumbnailJob| matches!(&job.from, From::Pictures(all) if all[0].as_str() == logo);
+    assert_eq!(jobs.iter().filter(with_logo).count(), 15);
+}
+
+#[test]
+fn of_the_saved_articles_of_a_feed_20_are_in_the_list_at_a_time() {
+    let t = TestStore::new();
+    let feed = t.news();
+    for number in 1..=50 {
+        let picture = format!("https://news.example/{number}.png");
+        let article = t.save(naming(entry(feed, number), &picture));
+        if number <= 30 {
+            t.set_saved(article, true).unwrap();
+        }
+    }
+    assert_eq!(t.thumbnails().len(), 40);
+}
+
 #[test]
 fn without_pictures_in_lists_none_is_asked_for() {
     let t = TestStore::new();
@@ -1378,6 +1466,29 @@ fn requests_that_start_together_do_not_pass_a_limit() {
         threads.into_iter().map(|one| one.join().unwrap()).sum()
     });
     assert_eq!(started, 1);
+}
+
+/// So that a run need not try each job in vain.
+#[test]
+fn the_limit_that_is_full_has_a_name() {
+    let t = TestStore::new();
+    let feeds = feeds(30);
+    let is_full = |feed: Uuid, host| t.what_is_full(feed, host, MB).unwrap();
+    assert_eq!(is_full(feeds[0], Some("a.example")), None);
+    let start = |feed, host, most| t.start_request(feed, Some(host), most, now()).unwrap();
+    assert!(start(feeds[0], "a.example", 20 * MB).is_some());
+    assert_eq!(is_full(feeds[0], Some("b.example")), Some(Full::Feed));
+    assert_eq!(is_full(feeds[0], None), Some(Full::Feed));
+    for n in 0..999 {
+        assert!(start(feeds[1 + n % 17], "a.example", 0).is_some());
+    }
+    assert_eq!(is_full(feeds[20], Some("A.example.")), Some(Full::Host));
+    assert_eq!(is_full(feeds[20], Some("b.example")), None);
+    for feed in &feeds[18..27] {
+        assert!(start(*feed, "b.example", 20 * MB).is_some());
+    }
+    assert_eq!(is_full(feeds[29], Some("b.example")), Some(Full::Day));
+    assert_eq!(is_full(feeds[29], None), None, "an icon has room");
 }
 
 #[test]

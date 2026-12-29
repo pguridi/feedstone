@@ -71,6 +71,7 @@ impl Source for FeedSource {
             max_bytes: MAX_BYTES,
             etag: None,
             last_modified: None,
+            read: None,
         }
     }
 

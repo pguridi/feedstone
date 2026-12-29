@@ -69,6 +69,7 @@ mod tests {
             max_bytes: 1_000_000,
             etag: None,
             last_modified: None,
+            read: None,
         };
         (server, Fetcher::new(HashSet::from([place])), request)
     }
