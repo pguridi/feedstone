@@ -18,11 +18,11 @@ fn from_check(seconds: i64) -> Timestamp {
 }
 
 impl TestStore {
-    fn follow_link(&self, link: &str) -> Uuid {
+    pub fn follow_link(&self, link: &str) -> Uuid {
         self.store.add_feed(&url(link), "A feed", None).unwrap()
     }
 
-    fn mark(&self, feed: &CatalogueFeed) -> Option<Mark> {
+    pub fn mark(&self, feed: &CatalogueFeed) -> Option<Mark> {
         let marks = self.store.catalogue_marks().unwrap();
         marks.get(feed.id.as_str()).copied()
     }
@@ -67,6 +67,60 @@ fn a_feed_that_answers_from_another_spelling_is_still_followed() {
     assert_eq!(t.store.settle_address(feed, &answered).unwrap(), feed);
     assert_eq!(t.store.feed(feed).unwrap().unwrap().url, answered);
     assert_eq!(t.mark(lwn()), Some(Mark::Followed(feed)));
+}
+
+/// xataka.com names no feed, so whoever pastes it gets `/index.xml`, which leads to the feed of the
+/// catalogue.
+#[test]
+fn a_feed_followed_through_another_address_of_its_site_is_followed() {
+    let xataka = catalogue_feed("xataka");
+    for link in [
+        "https://www.xataka.com/index.xml",
+        "http://xataka.com/index.xml/",
+    ] {
+        let t = TestStore::new();
+        let feed = t.follow_link(link);
+        assert_eq!(t.mark(xataka), Some(Mark::Followed(feed)), "{link}");
+        t.store.remove_feed(feed).unwrap();
+        assert_eq!(t.mark(xataka), None, "{link}");
+    }
+}
+
+/// What a feed says about itself, its title and its site, makes it none of the catalogue. Nor does the
+/// site: it can have sections, languages, podcasts and comments.
+#[test]
+fn a_feed_that_calls_itself_one_of_the_catalogue_is_not_followed_as_that() {
+    let xataka = catalogue_feed("xataka");
+    for link in [
+        "https://evil.example/index.xml",
+        "https://www.xataka.com.evil.example/index.xml",
+        "https://evil.example/www.xataka.com/index.xml",
+        "https://evil.example/?https://www.xataka.com/index.xml",
+        "https://www.xataka.com@evil.example/index.xml",
+        "https://www.xataka.com:8443/index.xml",
+        "https://www.xataka.com/index.xml?tag=moviles",
+        "https://www.xataka.com/INDEX.xml",
+        "https://www.xataka.com/tag/moviles/index.xml",
+        "https://www.xataka.com/comments/index.xml",
+    ] {
+        let t = TestStore::new();
+        let site = Some(&xataka.site);
+        t.store.add_feed(&url(link), &xataka.title, site).unwrap();
+        assert_eq!(t.mark(xataka), None, "{link}");
+    }
+}
+
+/// The other address can die while that of the catalogue works.
+#[test]
+fn another_address_that_stopped_says_nothing_about_the_feed() {
+    let xataka = catalogue_feed("xataka");
+    let t = TestStore::new();
+    let feed = t.follow_link("https://www.xataka.com/index.xml");
+    t.stop(feed, from_check(1));
+    assert_eq!(t.mark(xataka), None);
+    assert_eq!(t.store.replacement(feed).unwrap(), Some(xataka));
+    t.store.remove_feed(feed).unwrap();
+    assert_eq!(t.mark(xataka), None);
 }
 
 #[test]

@@ -2,8 +2,9 @@
 //!
 //! - `cargo run -p feedstone-core --example catalogue -- check [OPTIONS]`: asks each feed, and says
 //!   which died, moved or stopped. Then it asks each site which feed it names, and says where that is
-//!   none of the catalogue: whoever pastes the address of the site gets that one. Unless too many failed, it writes the day to `checked.txt`: the app
-//!   then shows again what had stopped there before.
+//!   none of the catalogue: whoever pastes the address of the site gets that one. Last, it says which
+//!   addresses in `also` no longer lead to their feed. Unless too many failed, it writes the day to
+//!   `checked.txt`: the app then shows again what had stopped there before.
 //!   - `--report FILE`: writes that as Markdown.
 //!   - `--history FILE`: remembers on which days a feed failed. Needed for the next one.
 //!   - `--remove-after DAYS`: takes a feed out of the catalogue once it failed on so many different
@@ -17,13 +18,13 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::error::Error;
-use std::fmt::Write as _;
+use std::fmt::{Display, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use feedstone_core::blocks::plain_text;
-use feedstone_core::catalogue::{CatalogueFeed, Rhythm, TextLength, at_address, feeds};
+use feedstone_core::catalogue::{CatalogueFeed, Rhythm, TextLength, at_address, feeds, leading_to};
 use feedstone_core::extract::choose::{Mode, extract};
 use feedstone_core::fetch::{FetchError, Fetcher, Request, Response};
 use feedstone_core::sources::{ParsedFeed, ParsedItem, Sources, declared, discover};
@@ -129,6 +130,8 @@ where
 enum Problem {
     /// The site is there but does not want to answer this computer, or not now.
     Refused(u16),
+    /// No answer came at all, perhaps because of our network.
+    Lost(String),
     Failed(String),
 }
 
@@ -138,11 +141,11 @@ impl From<String> for Problem {
     }
 }
 
-impl std::fmt::Display for Problem {
+impl Display for Problem {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Problem::Refused(status) => write!(f, "status {status}"),
-            Problem::Failed(why) => f.write_str(why),
+            Problem::Lost(why) | Problem::Failed(why) => f.write_str(why),
         }
     }
 }
@@ -159,7 +162,10 @@ async fn get(fetcher: &Fetcher, request: Request) -> Result<Response, Problem> {
         tokio::time::sleep(BEFORE_RETRY).await;
         answer = fetcher.get(request).await;
     }
-    let response = answer.map_err(|error| error.to_string())?;
+    let response = answer.map_err(|error| match error {
+        FetchError::Timeout | FetchError::Network => Problem::Lost(error.to_string()),
+        _ => Problem::Failed(error.to_string()),
+    })?;
     check_status(response.status)?;
     Ok(response)
 }
@@ -322,6 +328,7 @@ async fn check(options: Options) -> Result<(), Failure> {
 
     let mut report = report(&checked, &removed, &today, counts);
     report += &report_sites(&ask_sites().await);
+    report += &report_others(&ask_others().await);
     match options.report {
         Some(file) => std::fs::write(file, report)?,
         None => println!("{report}"),
@@ -364,7 +371,8 @@ async fn named_by(fetcher: &Fetcher, site: Url) -> Result<Vec<Url>, Problem> {
 /// The feed that a site names first, when the catalogue does not have it.
 fn unknown_feed(named: &Named) -> Option<&Url> {
     let first = named.as_ref()?.first()?;
-    at_address(first).is_none().then_some(first)
+    let known = at_address(first).or_else(|| leading_to(first));
+    known.is_none().then_some(first)
 }
 
 fn report_sites(sites: &[(Url, Named)]) -> String {
@@ -385,6 +393,45 @@ fn report_sites(sites: &[(Url, Named)]) -> String {
     text
 }
 
+/// Another address of a feed, and where it leads.
+type Other = (&'static CatalogueFeed, &'static Url, Result<Url, Problem>);
+
+/// Asks each other address of the feeds once.
+async fn ask_others() -> Vec<Other> {
+    let others = feeds()
+        .iter()
+        .flat_map(|feed| feed.also.iter().map(move |url| (feed, url)));
+    for_each_host(
+        others.collect(),
+        |(_, url)| url,
+        |fetcher, (feed, url)| async move {
+            let reading = ask_feed(&fetcher, url).await;
+            (feed, url, reading.map(|reading| reading.answered_from))
+        },
+    )
+    .await
+}
+
+fn report_others(others: &[Other]) -> String {
+    let (mut wrong, mut unknown) = (vec![], vec![]);
+    for (feed, url, answer) in others {
+        let line = |what: &dyn Display| format!("- `{}` <{url}>: {what}\n", feed.id);
+        match answer {
+            Ok(answered) if at_address(answered) == Some(*feed) => {}
+            Ok(answered) => wrong.push(line(answered)),
+            Err(why @ Problem::Failed(_)) => wrong.push(line(why)),
+            Err(why) => unknown.push(line(why)),
+        }
+    }
+    format!(
+        "\n## Other addresses that do not lead to their feed: {}\n\n{}\n## Other addresses that gave no answer, which counts for nothing: {}\n\n{}",
+        wrong.len(),
+        wrong.concat(),
+        unknown.len(),
+        unknown.concat()
+    )
+}
+
 /// Remembers the day of a check, unless it says more about our network than about the feeds.
 fn note_day(file: &Path, today: &str, counts: bool) -> std::io::Result<()> {
     if counts {
@@ -396,7 +443,7 @@ fn note_day(file: &Path, today: &str, counts: bool) -> std::io::Result<()> {
 async fn visit(fetcher: &Fetcher, feed: CatalogueFeed) -> Checked {
     let (state, differs) = match ask_feed(fetcher, &feed.url).await {
         Err(Problem::Refused(status)) => (State::Refused(status), None),
-        Err(Problem::Failed(why)) => (State::Dead(why), None),
+        Err(Problem::Lost(why) | Problem::Failed(why)) => (State::Dead(why), None),
         Ok(reading) => {
             let mut other = vec![];
             if let Some(rhythm) = reading.rhythm.filter(|rhythm| *rhythm != feed.rhythm) {
@@ -844,6 +891,36 @@ mod tests {
         let after_a_good_day = std::fs::read_to_string(&file).unwrap();
         assert_eq!(after_a_bad_day, "2026-12-01\n");
         assert_eq!(after_a_good_day, "2026-12-15\n");
+    }
+
+    #[test]
+    fn another_address_that_does_not_lead_to_its_feed_is_reported() {
+        let feed = feeds().iter().find(|feed| feed.id == "xataka").unwrap();
+        let other = |path: &str, answer: Result<&str, Problem>| {
+            let url: Url = format!("https://www.xataka.com/{path}").parse().unwrap();
+            let answer = answer.map(|answered| answered.parse().unwrap());
+            (feed, &*Box::leak(Box::new(url)), answer)
+        };
+        let failed = |why: &str| Err(Problem::Failed(why.to_owned()));
+        let report = report_others(&[
+            other("good", Ok(feed.url.as_str())),
+            // It has something of its own now.
+            other("own", Ok("https://www.xataka.com/own")),
+            other(
+                "section",
+                Ok("https://www.xataka.com/tag/inteligencia-artificial/rss2.xml"),
+            ),
+            other("gone", failed("status 404")),
+            other("page", failed("not a feed")),
+            other("refused", Err(Problem::Refused(429))),
+            other("lost", Err(Problem::Lost("no connection".to_owned()))),
+        ]);
+        let (wrong, unknown) = report.split_once("gave no answer").unwrap();
+        assert!(wrong.contains("their feed: 4\n"), "{report}");
+        assert!(wrong.contains("/gone>: status 404"), "{report}");
+        assert!(unknown.contains("for nothing: 2\n"), "{report}");
+        assert!(unknown.contains("/refused>: status 429"), "{report}");
+        assert!(!report.contains("/good>"), "{report}");
     }
 
     #[test]
