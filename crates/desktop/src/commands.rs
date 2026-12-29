@@ -18,6 +18,7 @@ use crate::{
     },
     backend::{Connection, backend, local_day, parse_id, parse_list, parse_optional_id},
     changes::{self, News},
+    listening::Noted,
     login::AtLogin,
     media, tray,
     updates::Updates,
@@ -444,11 +445,19 @@ pub fn undo_done_all<R: Runtime>(app: AppHandle<R>, at: String) -> Answer<()> {
 #[tauri::command(async)]
 pub fn save_position<R: Runtime>(
     app: AppHandle<R>,
+    noted: State<Noted>,
     article_id: String,
     seconds: f64,
 ) -> Answer<()> {
-    let article = parse_id(&article_id)?;
-    Ok(backend(&app)?.store.set_position(article, seconds as u32)?)
+    let place = (parse_id(&article_id)?, seconds as u32);
+    Ok(noted.save(&backend(&app)?.store, place)?)
+}
+
+/// The same, but written only when the app ends. The player tells it each second.
+#[tauri::command(async)]
+pub fn note_position(noted: State<Noted>, article_id: String, seconds: f64) -> Answer<()> {
+    noted.note((parse_id(&article_id)?, seconds as u32));
+    Ok(())
 }
 
 /// Why an episode, sound or video does not play.

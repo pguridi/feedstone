@@ -27,7 +27,7 @@ use crate::{
     api::{UpdateError, UpdateInfo},
     backend::{backend, lock},
     channel::Channel,
-    login, package,
+    listening, login, package,
 };
 
 /// How often to look for an update.
@@ -225,6 +225,7 @@ impl Updates {
         // On the main thread, because saving the settings runs there too: it can then not wait for
         // the store while the restart waits for it.
         let end = move || {
+            listening::write(&handle);
             let _no_write = store.as_ref().map(|store| store.hold());
             match restart {
                 Some(restart) => restart(),

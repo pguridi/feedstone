@@ -25,7 +25,8 @@ use feedstone_desktop::{
     show, start, take_lock,
 };
 use serde_json::json;
-use tauri::{AppHandle, Manager, menu::MenuEvent, test::MockRuntime};
+use tauri::{AppHandle, Manager, RunEvent, menu::MenuEvent, test::MockRuntime};
+use uuid::Uuid;
 
 /// A feed of articles.
 fn pier(count: usize) -> String {
@@ -91,6 +92,56 @@ fn without_keep_running_the_next_start_also_ends_with_its_window() {
     let running = Running::start(options(&folder.0));
     running.close();
     running.ended.recv_timeout(LONG).expect("the app ends");
+}
+
+/// An app that runs, with an article to hear, and the store to look at it.
+fn listening() -> (Setup, Running, Uuid) {
+    let setup = Setup::new();
+    setup.add("/feed", &pier(1));
+    let article = setup.article("Article 0").parse().unwrap();
+    let running = Running::start(options(&setup.folder.0));
+    (setup, running, article)
+}
+
+impl Running {
+    fn hears(&self, command: &str, article: Uuid, seconds: f64) {
+        let args = json!({ "articleId": article, "seconds": seconds });
+        assert_eq!(self.call(command, args), Ok(json!(null)));
+    }
+}
+
+#[test]
+fn the_place_in_an_episode_is_written_when_the_app_ends() {
+    let (setup, running, article) = listening();
+    running.hears("save_position", article, 750.0);
+    running.hears("note_position", article, 758.9);
+    let store = setup.store();
+    assert_eq!(store.position(article).unwrap(), 750, "only in memory");
+    running.turn_off_keep_running();
+    running.close();
+    running.ended.recv_timeout(LONG).expect("the app ends");
+    assert_eq!(store.position(article).unwrap(), 758);
+}
+
+/// Cmd+Q and the end of the session: the system ends the app, and Tauri says only this.
+#[test]
+fn the_place_in_an_episode_is_written_when_the_system_ends_the_app() {
+    let (setup, running, article) = listening();
+    running.hears("note_position", article, 758.0);
+    on_event(&running.app, RunEvent::Exit);
+    assert_eq!(setup.store().position(article).unwrap(), 758);
+}
+
+#[test]
+fn a_place_that_was_saved_counts_more_than_an_older_note() {
+    let (setup, running, article) = listening();
+    running.hears("note_position", article, 758.0);
+    running.hears("save_position", article, 5.0);
+    let store = setup.store();
+    // As when its story changes. Nothing of before comes back.
+    store.set_position(article, 9).unwrap();
+    on_event(&running.app, RunEvent::Exit);
+    assert_eq!(store.position(article).unwrap(), 9);
 }
 
 /// Home picks its articles when it is loaded, and the UI loads it when it hears of a change.

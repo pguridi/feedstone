@@ -81,6 +81,13 @@ export function createPlayer(api: Api) {
   const change = (values: Partial<PlayerState>) => {
     if (!isSame(state.get(), values)) state.set({ ...state.get(), ...values });
   };
+  /** Where to go on with the episode in the bar. Null for other sounds, which have no place. */
+  const placeOf = (second: number, length: number | null): [articleId: string, second: number] | null => {
+    const { track } = state.get();
+    if (track?.item !== "episode") return null;
+    return [track.articleId, length !== null && length - second < REST ? 0 : Math.floor(second)];
+  };
+  let noted: ReturnType<typeof placeOf> = null;
   const deck = addDeck(audio, {
     onChange: change,
     onTime: (second, length) => {
@@ -88,12 +95,17 @@ export function createPlayer(api: Api) {
       if (!isSame(time.get(), next)) time.set(next);
     },
     onSave: (second, length) => {
-      const { track } = state.get();
-      if (track?.item !== "episode") return;
-      const kept = length !== null && length - second < REST ? 0 : Math.floor(second);
-      heard.set(new Map(heard.get()).set(track.articleId, kept));
+      const place = placeOf(second, length);
+      if (!place) return;
+      heard.set(new Map(heard.get()).set(...place));
       // The next one comes soon, and a message each time would only disturb.
-      void api.savePosition(track.articleId, kept).catch(() => {});
+      void api.savePosition(...place).catch(() => {});
+    },
+    onNote: (second, length) => {
+      const place = placeOf(second, length);
+      if (!place || (noted && isSame(noted, place))) return;
+      noted = place;
+      void api.notePosition(...place).catch(() => {});
     },
   });
 

@@ -304,7 +304,7 @@ Layouts are separate views over the same data, selection and commands, registere
 **Media:** an audio player with speed control and remembered position. YouTube plays inline (section 13), which is paused: videos open the original page. No downloads or transcripts.
 - Audio streams through Rust with seeking, temporary buffering and its own limits, so the UI never contacts the network. Direct video files play the same way. Video from other sites opens in the browser. **[call]**
 - One player stands below the lists and the reader, and goes on when the screen changes or the window closes. It has the title, play and pause, back 15 seconds, forward 30, a slider, the speed and close. Speed is one setting for all podcasts. **[call]**
-- The position of an episode is kept, and an episode that was heard to the end stays in the lists. Sound in the text of an article plays in the same place, without a position. **[call]**
+- The position of an episode is kept, also when the app ends while it plays, and an episode that was heard to the end stays in the lists. Sound in the text of an article plays in the same place, without a position. **[call]**
 - Nothing is loaded before the user presses Play. A server that cannot send parts of a file is not played, and the original page is offered. **[call]**
 
 ## 12. Languages and platforms

@@ -16,7 +16,7 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use common::{Folder, call, new_server, options, rss, until, wait, xml};
+use common::{Folder, call, item, new_server, options, rss, until, wait, xml};
 use feedstone_core::{fetch::Fetcher, settings::Settings, store::Store};
 use feedstone_desktop::{Options, UpdateOptions};
 use flate2::{Compression, write::GzEncoder};
@@ -717,6 +717,27 @@ fn a_restart_installs_it_after_the_refresh_and_before_any_write() {
     assert_eq!(app.on_disk(), "1.1.0");
     let store = Store::open(&database(&app.folder.0)).unwrap();
     assert_eq!(store.feeds().unwrap().len(), 1, "the data is still there");
+}
+
+/// It ends the app without the event that says so.
+#[test]
+fn a_restart_writes_the_place_in_an_episode() {
+    let mut app = Installed::new(STABLE, "1.0.0");
+    let today = item("Light", "", "The notes.");
+    app.serve("/feed", xml(&rss("Pier", &today)));
+    let feed = format!("{}/feed", app.server.uri());
+    call(&app.window, "add_feed", json!({ "link": feed })).unwrap();
+    let store = Store::open(&database(&app.folder.0)).unwrap();
+    let article = store.latest(1).unwrap()[0].id;
+    let args = json!({ "articleId": article, "seconds": 758 });
+    call(&app.window, "note_position", args).unwrap();
+    app.offer(&Offer::honest(STABLE, "1.1.0"));
+    app.check().unwrap();
+    let _no_answer = app.restart();
+    app.run_until("it restarts", |app| {
+        app.restarts.load(Ordering::SeqCst) == 1
+    });
+    assert_eq!(store.position(article).unwrap(), 758);
 }
 
 #[test]

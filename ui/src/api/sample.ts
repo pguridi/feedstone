@@ -543,6 +543,8 @@ export function createSampleApi(
       if (!Number.isFinite(seconds)) return fail("unknown");
       return change(items, articleId, { position: clamp(Math.trunc(seconds), [0, 2 ** 32 - 1]) });
     },
+    // This page is all there is, so nothing ends without it.
+    notePosition: async () => {},
     mediaProblem: async () => null,
     setPlaying: async () => {},
     launchAtLogin: async () => opensAtLogin,

@@ -45,6 +45,7 @@ const COMMANDS: &[&str] = &[
     "rename_feed",
     "unread",
     "save_position",
+    "note_position",
     "media_problem",
     "set_playing",
     "launch_at_login",
