@@ -436,9 +436,8 @@ impl Store {
         let mut newest = HashMap::new();
         for (place, &card) in cards.iter().enumerate() {
             let shown = shown_by(&tx, card)?;
-            let of_card: Vec<_> = shown.iter().map(|&(_, feed)| feed).collect();
             if let Some(&(article, _)) = shown.first()
-                && is_for_background(&tx, article, &of_card, &mut newest)?
+                && is_for_background(&tx, article, &mut newest)?
             {
                 continue;
             }
@@ -467,17 +466,9 @@ impl Store {
 
     /// Whether the background loads the picture of an article, so that nothing in view may ask for it.
     pub(crate) fn is_for_background(&self, article: Uuid) -> Result<bool, StoreError> {
-        let conn = self.conn();
-        let mut feeds = conn.prepare_cached(
-            "SELECT DISTINCT feed_id FROM item JOIN subscription USING (feed_id)
-             WHERE article_id = ?1 AND subscription.deleted_at IS NULL",
-        )?;
-        let feeds = feeds.query_map([Id(article)], |row| Ok(row.get::<_, Id>(0)?.0))?;
-        let feeds = collect_readable(feeds)?.0;
         Ok(is_for_background(
-            &conn,
+            &self.conn(),
             article,
-            &feeds,
             &mut HashMap::new(),
         )?)
     }
@@ -829,21 +820,22 @@ fn saved(conn: &Connection) -> rusqlite::Result<Vec<Uuid>> {
     Ok(collect_readable(saved)?.0)
 }
 
-/// Whether an article of these followed feeds is saved, or one of the newest of any of them. `newest` keeps those
-/// that were looked up.
+/// Whether an article is saved, or one of the newest of a followed feed. `newest` keeps those that were
+/// looked up.
 fn is_for_background(
     conn: &Connection,
     article: Uuid,
-    feeds: &[Uuid],
     newest: &mut HashMap<Uuid, Vec<Uuid>>,
 ) -> rusqlite::Result<bool> {
-    if feeds.is_empty() {
-        return Ok(false);
-    }
     if is_saved(conn, article)? {
         return Ok(true);
     }
-    for &feed in feeds {
+    let mut feeds = conn.prepare_cached(
+        "SELECT DISTINCT feed_id FROM item JOIN subscription USING (feed_id)
+         WHERE article_id = ?1 AND subscription.deleted_at IS NULL",
+    )?;
+    let feeds = feeds.query_map([Id(article)], |row| Ok(row.get::<_, Id>(0)?.0))?;
+    for feed in collect_readable(feeds)?.0 {
         let newest = match newest.entry(feed) {
             Entry::Occupied(known) => known.into_mut(),
             Entry::Vacant(unknown) => unknown.insert(newest_of(conn, feed)?),

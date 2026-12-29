@@ -1015,21 +1015,18 @@ impl Tools {
 
     /// Notes what an answer says about whether what is in view may ask on. Not needed for a host that wants a pause
     /// itself.
-    fn note_problem(&self, asked: &Url, answered: &Url, status: u16, feed: Uuid) {
+    fn note_answer(&self, asked: &Url, answer: &Url, status: u16, feed: Uuid) {
         let now = self.now();
         let mut hosts = self.left_alone();
         hosts.retain(|_, host| host.is_left(now));
-        let [asked, answered] = [asked, answered].map(Host::of);
-        let leads_on = asked != answered;
-        for (host, is_middle) in [(answered, false)]
-            .into_iter()
-            .chain(leads_on.then_some((asked, true)))
-        {
+        // Often the same one twice, which changes nothing.
+        for url in [asked, answer] {
+            let host = Host::of(url);
             match status {
-                // Many feeds may use the one that only led there.
                 429 | 500.. if self.pace.is_host_paused(&host, None) => {}
-                429 if !is_middle => {
-                    hosts.entry(host).or_default().for_all = Some(now + LEFT_ALONE)
+                // Not one that only led there: many feeds may use it.
+                429 if same_site(url, answer) => {
+                    hosts.entry(host).or_default().for_all = Some(now + LEFT_ALONE);
                 }
                 429 | 500.. => hosts.entry(host).or_default().fail(feed, now),
                 _ => {
@@ -1050,7 +1047,8 @@ impl Tools {
     }
 }
 
-/// Until when a host is left alone. As in a run, one feed may name what is broken, and others not.
+/// Until when a host is left alone. As in a run, one feed may name what is broken, and others not. But once closed,
+/// it stays so for all of that time, whatever the background hears.
 #[derive(Default)]
 struct LeftAlone {
     for_all: Option<Timestamp>,
@@ -1518,15 +1516,22 @@ impl Asker {
             Ok(answer) => {
                 pace.heard(url, &answer, began);
                 pace.heard_from_outside();
-                (self.room.tools).note_problem(url, &answer.final_url, answer.status, self.feed);
+                // The site may only have lost this one. When it has too much to do, it says 503.
+                let is_file = answer.status == 500 && self.is_icon() && !is_page;
+                if !is_file {
+                    let tools = &self.room.tools;
+                    tools.note_answer(url, &answer.final_url, answer.status, self.feed);
+                }
                 match answer.status {
                     200..=299 => (Ok(answer), Heard::Answer),
                     429 => {
-                        self.room.close(&host);
+                        // In view a host that only led to this one is closed just for the feed.
+                        if !self.room.in_view || same_site(url, &answer.final_url) {
+                            self.room.close(&host);
+                        }
                         (Err(Miss::Failed), Heard::Broken)
                     }
-                    // The site may only have lost this one. When it has too much to do, it says 503.
-                    500 if self.is_icon() && !is_page => (Err(Miss::Failed), Heard::BrokenFile),
+                    _ if is_file => (Err(Miss::Failed), Heard::BrokenFile),
                     500.. => (Err(Miss::Failed), Heard::Broken),
                     _ => (Err(Miss::Nothing), Heard::Answer),
                 }

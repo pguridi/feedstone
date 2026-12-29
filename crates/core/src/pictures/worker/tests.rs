@@ -2726,6 +2726,28 @@ async fn the_same_screen_gets_its_pictures_when_it_is_told_again_after_being_off
     assert_eq!(app.with_picture(&all), 5);
 }
 
+impl App {
+    /// An article of `bad{n}.example`, whose picture on `cdn.example` gives this status.
+    fn bad_on_cdn(&self, feed: Uuid, n: usize, status: u16) -> Uuid {
+        let (link, picture) = (
+            format!("bad{n}.example/1"),
+            format!("cdn.example/bad{n}.png"),
+        );
+        self.pictured(feed, &link, &picture, Reply::status(status))
+    }
+
+    /// Ten old articles with good pictures on `cdn.example`.
+    fn good_on_cdn(&self, feed: Uuid) -> Vec<Uuid> {
+        let one = |n| {
+            let (link, picture) = (format!("good.example/{n}"), format!("cdn.example/{n}.png"));
+            self.pictured(feed, &link, &picture, photo(n))
+        };
+        let good = (0..10).map(one).collect();
+        self.bury(feed, "good.example");
+        good
+    }
+}
+
 /// Feeds whose pictures all are on `cdn.example`, which breaks with this status for all of the `bad` ones.
 struct Shared {
     app: App,
@@ -2741,21 +2763,12 @@ impl Shared {
         let feeds = app.follow_all("bad", bad).await;
         let other = app.follow_with_icon("good.example").await;
         let bad = (0..).zip(feeds).map(|(n, feed)| {
-            let (link, picture) = (
-                format!("bad{n}.example/1"),
-                format!("cdn.example/bad{n}.png"),
-            );
-            let old = app.pictured(feed, &link, &picture, Reply::status(status));
+            let old = app.bad_on_cdn(feed, n, status);
             app.bury(feed, &format!("bad{n}.example"));
             old
         });
         let bad = bad.collect();
-        let good = (0..10).map(|n| {
-            let (link, picture) = (format!("good.example/{n}"), format!("cdn.example/{n}.png"));
-            app.pictured(other, &link, &picture, photo(n))
-        });
-        let good = good.collect();
-        app.bury(other, "good.example");
+        let good = app.good_on_cdn(other);
         app.web.asked();
         Shared { app, bad, good }
     }
@@ -2787,13 +2800,7 @@ async fn one_hostile_feed_cannot_close_a_shared_host_for_the_view() {
         })
         .collect();
     app.bury(evil, "evil.example");
-    let good: Vec<_> = (0..10)
-        .map(|n| {
-            let (link, picture) = (format!("good.example/{n}"), format!("cdn.example/{n}.png"));
-            app.pictured(feed, &link, &picture, photo(n))
-        })
-        .collect();
-    app.bury(feed, "good.example");
+    let good = app.good_on_cdn(feed);
     for n in 0..5 {
         app.see(&bad[n..=n]).await;
         app.see(&bad[n + 5..n + 6]).await;
@@ -2844,20 +2851,10 @@ async fn what_the_background_hears_closes_a_shared_host_by_the_same_rule() {
         let feeds = app.follow_all("bad", count).await;
         let other = app.follow_with_icon("good.example").await;
         for (n, feed) in feeds.into_iter().enumerate() {
-            let (link, picture) = (
-                format!("bad{n}.example/1"),
-                format!("cdn.example/bad{n}.png"),
-            );
-            app.pictured(feed, &link, &picture, Reply::status(status));
+            app.bad_on_cdn(feed, n, status);
         }
         app.work().await;
-        let good: Vec<_> = (0..10)
-            .map(|n| {
-                let (link, picture) = (format!("good.example/{n}"), format!("cdn.example/{n}.png"));
-                app.pictured(other, &link, &picture, photo(n))
-            })
-            .collect();
-        app.bury(other, "good.example");
+        let good = app.good_on_cdn(other);
         app.see(&good).await;
         assert_eq!(app.with_picture(&good), expected, "{count} {status}");
     }
@@ -2881,8 +2878,10 @@ async fn a_shared_host_that_leads_to_a_hostile_one_stays_open_for_other_feeds() 
     let to_evil = Reply::to("http://evil.example/a.png");
     app.web.put("cdn.example/bad0.png", to_evil);
     app.web.put("evil.example/a.png", Reply::status(429));
-    app.see(&bad).await;
+    // Together, in one run, and once more in another.
+    app.see(&[&bad[..], &good[..5]].concat()).await;
     assert_eq!(app.web.count("evil.example"), 1);
+    assert_eq!(app.with_picture(&good), 5);
     app.see(&good).await;
     assert_eq!(app.with_picture(&good), 10);
 }
@@ -2909,4 +2908,16 @@ async fn an_article_that_is_saved_meanwhile_is_asked_no_more_in_view() {
     let cards = [with_page, waits, other];
     tokio::join!(app.see(&cards), saves);
     assert_eq!(app.web.asked(), ["news.example/page", "news.example/3.png"]);
+}
+
+/// The site may only have lost this file.
+#[tokio::test]
+async fn a_broken_icon_costs_the_pictures_in_view_nothing() {
+    let app = App::new().await;
+    let feed = app.follow("news.example");
+    app.serve_two_icons(Reply::status(500));
+    app.work().await;
+    let all = app.many(feed, "news.example", 25);
+    app.see(&all[..5]).await;
+    assert_eq!(app.with_picture(&all), 5);
 }
