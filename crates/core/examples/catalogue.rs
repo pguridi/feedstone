@@ -695,7 +695,6 @@ mod tests {
             content_type: None,
             etag: None,
             last_modified: None,
-            read: None,
             retry_after: None,
         }
     }

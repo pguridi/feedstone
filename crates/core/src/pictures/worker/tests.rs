@@ -12,7 +12,8 @@ use tokio::net::{TcpListener, TcpStream};
 use super::*;
 use crate::extract::metadata::{Metadata, Origin, Sourced};
 use crate::settings::Settings;
-use crate::store::{NewItem, Saved};
+use crate::sources::FeedSource;
+use crate::store::{NewItem, Saved, TestFolder};
 
 const MB: u64 = 1_000_000;
 const DAY: SignedDuration = SignedDuration::from_hours(24);
@@ -247,14 +248,6 @@ async fn send(stream: &mut TcpStream, reply: Reply) -> io::Result<()> {
 
 // The app
 
-struct Folder(PathBuf);
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 struct App {
     pictures: Pictures,
     store: Arc<Store>,
@@ -263,7 +256,7 @@ struct App {
     /// How far the clock of the store is ahead.
     ahead: Arc<Mutex<SignedDuration>>,
     /// The last one, because Windows deletes no open file.
-    folder: Folder,
+    folder: TestFolder,
 }
 
 impl App {
@@ -280,11 +273,11 @@ impl App {
         let web = Arc::new(Web::default());
         tokio::spawn(web.clone().serve(listener));
         let fetcher = Arc::new(Fetcher::leading_to(server, timeout));
-        App::start(Folder(folder), web, fetcher, Arc::default())
+        App::start(TestFolder(folder), web, fetcher, Arc::default())
     }
 
     fn start(
-        folder: Folder,
+        folder: TestFolder,
         web: Arc<Web>,
         fetcher: Arc<Fetcher>,
         ahead: Arc<Mutex<SignedDuration>>,
@@ -382,6 +375,19 @@ impl App {
         match self.store.save_item(item).unwrap() {
             Saved::Created(id) | Saved::Updated(id) | Saved::Unchanged(id) => id,
             Saved::LeftOut => panic!("left out"),
+        }
+    }
+
+    /// Does one job, for the icon of a feed.
+    fn asker(&self, room: &Arc<Room>, feed: Uuid) -> Asker {
+        Asker {
+            tools: self.pictures.tools.clone(),
+            room: room.clone(),
+            feed,
+            is_icon: true,
+            place: None,
+            tried: vec![],
+            misses: Misses::default(),
         }
     }
 
@@ -619,6 +625,25 @@ async fn a_picture_that_does_not_pass_leads_to_the_next() {
     assert!(app.thumbnail(article).is_none());
 }
 
+/// The list has only a few pages of a feed at a time.
+#[tokio::test]
+async fn one_run_reads_the_pages_of_all_new_articles() {
+    let app = App::new().await;
+    let feed = app.follow_with_icon("news.example").await;
+    let articles: Vec<_> = (0..12)
+        .map(|n| {
+            let head = format!("<meta property=og:image content=/{n}.png>");
+            app.web
+                .put(&format!("news.example/{n}"), Reply::page(&head));
+            app.web.put(&format!("news.example/{n}.png"), photo(n));
+            app.article(feed, &format!("http://news.example/{n}"), None)
+        })
+        .collect();
+    app.work().await;
+    let without = articles.iter().filter(|one| app.thumbnail(**one).is_none());
+    assert_eq!(without.count(), 0);
+}
+
 #[tokio::test]
 async fn icons_come_first_and_then_the_newest_pictures() {
     let app = App::new().await;
@@ -742,7 +767,7 @@ async fn four_requests_at_a_time_and_one_while_feeds_are_refreshed() {
         app.follow(&format!("site{n}.example"));
     }
     let other = url("http://other.example/feed");
-    let _turn = app.pace.turn_of_refresh(&other).await;
+    let _turn = app.pace.turn_in_refresh(&other, &FeedSource).await;
     app.work().await;
     assert_eq!(app.web.state().most, 1);
 }
@@ -1015,14 +1040,7 @@ async fn a_panic_in_a_decoder_costs_one_picture() {
     let app = App::new().await;
     app.web.put("news.example/a.png", logo(1));
     let room = Run::new(&app.pictures).unwrap().room;
-    let mut asker = Asker {
-        tools: app.pictures.tools.clone(),
-        room,
-        feed: Uuid::now_v7(),
-        is_icon: true,
-        place: None,
-        tried: vec![],
-    };
+    let mut asker = app.asker(&room, Uuid::now_v7());
     let address = url("http://news.example/a.png");
     let panics: Make = |_| panic!("on purpose");
     let miss = asker.picture(&address, panics).await;
@@ -1128,17 +1146,9 @@ async fn a_disk_that_fills_up_ends_the_run_and_counts_nothing() {
         app.follow(&format!("{name}.example"))
     });
     let room = Run::new(&app.pictures).unwrap().room;
-    let asker = |place| Asker {
-        tools: app.pictures.tools.clone(),
-        room: room.clone(),
-        feed: feeds[0],
-        is_icon: true,
-        place,
-        tried: vec![],
-    };
     fs::write(&app.pictures.tools.folder, "in the way").unwrap();
     let job = app.store.icon_jobs(app.now()).unwrap().remove(0);
-    let found = asker(None).find(&Job::Icon(job)).await;
+    let found = app.asker(&room, feeds[0]).find(&Job::Icon(job)).await;
     assert!(matches!(found, Found::PutOff));
     assert!(room.asked().is_over);
 }

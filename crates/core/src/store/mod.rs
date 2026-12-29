@@ -358,7 +358,7 @@ impl std::ops::Deref for TestStore {
 }
 
 #[cfg(test)]
-struct TestFolder(std::path::PathBuf);
+pub(crate) struct TestFolder(pub(crate) std::path::PathBuf);
 
 #[cfg(test)]
 impl Drop for TestFolder {

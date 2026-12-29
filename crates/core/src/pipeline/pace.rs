@@ -142,8 +142,7 @@ impl State {
         let ready = self.waiting.iter();
         let ready = ready.filter(|(_, wanted)| self.can_start(wanted, now));
         let first = ready.min_by_key(|(number, wanted)| {
-            let is_later = wanted.in_background || !wanted.is_page;
-            (wanted.in_background, is_later, number + wanted.later)
+            (wanted.in_background, !wanted.is_page, number + wanted.later)
         });
         first.map(|(number, _)| *number)
     }
@@ -354,14 +353,9 @@ impl Pace {
 
     /// Also waits for one of the 6 places of a refresh. Whoever waits for a host or a source holds
     /// none of them.
-    pub(super) async fn turn_in_refresh<'a>(&'a self, url: &Url, source: &dyn Source) -> Turn<'a> {
+    pub(crate) async fn turn_in_refresh<'a>(&'a self, url: &Url, source: &dyn Source) -> Turn<'a> {
         let wanted = Wanted::in_refresh(url, source, 0);
         self.start(InQueue::enter(self, wanted)).await
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn turn_of_refresh<'a>(&'a self, url: &Url) -> Turn<'a> {
-        self.turn_in_refresh(url, &crate::sources::FeedSource).await
     }
 
     /// Stands in line for `turn_in_refresh` from now on, for a task that has yet to begin: `start`

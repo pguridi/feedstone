@@ -103,7 +103,7 @@ impl Pictures {
         }
     }
 
-    /// Does all that waits, and looks for jobs again until a look starts no request. `news` is called
+    /// Does all that waits, and looks for jobs again while there may be more. `news` is called
     /// at most every 10 seconds when there are new pictures. A second call while one runs ends at once,
     /// and the first one also does what came since. Nothing is asked while files cannot be written.
     pub async fn work(&self, news: impl Fn()) -> Result<(), StoreError> {
@@ -281,7 +281,7 @@ impl Job {
             Job::Icon(job) if job.offered.is_some() && (job.offered_first || job.no_pages) => {
                 job.offered.as_ref()
             }
-            Job::Icon(job) => Some(&job.site).filter(|_| !job.no_pages),
+            Job::Icon(job) => (!job.no_pages).then_some(&job.site),
             Job::Thumbnail(job) => match &job.from {
                 From::Pictures(pictures) => pictures.first(),
                 From::Page(page) => Some(page),
@@ -346,7 +346,8 @@ struct Run<'a> {
 impl<'a> Run<'a> {
     fn new(pictures: &'a Pictures) -> Result<Self, StoreError> {
         let (store, now) = (&pictures.tools.store, Timestamp::now());
-        // `Pace` forgets them when the app ends.
+        // `Pace` forgets them when the app ends. As in a refresh, a state that cannot be read keeps nobody
+        // from asking.
         let paused = blocking(|| -> Result<HashSet<Host>, StoreError> {
             let feeds = store.feeds()?.into_iter();
             let paused = feeds.filter(|feed| {
@@ -370,10 +371,11 @@ impl<'a> Run<'a> {
         })
     }
 
-    /// Lists the jobs and does them. False when no request was started, or none may be.
+    /// Lists the jobs and does them. Whether there may be more now: a feed has only a few pages in the list
+    /// at a time, and somebody may have called.
     async fn look(&mut self, teller: &mut Teller<'_, impl Fn()>) -> Result<bool, StoreError> {
         let tools = self.pictures.tools.clone();
-        let before = self.room.asked().requests;
+        let before = self.room.asked().pages;
         // From here on, a call may be about something that the lists do not have.
         self.pictures.calls().is_called = false;
         let icons = blocking(|| tools.store.icon_jobs(tools.now()))?;
@@ -385,8 +387,9 @@ impl<'a> Run<'a> {
         let thumbnails = blocking(|| tools.store.thumbnail_jobs(self.began, tools.now()))?;
         let thumbnails = thumbnails.into_iter().map(Job::Thumbnail);
         self.do_all(thumbnails, teller).await?;
+        let is_called = self.pictures.calls().is_called;
         let asked = self.room.asked();
-        Ok(!asked.is_over && asked.requests > before)
+        Ok(!asked.is_over && (is_called || asked.pages > before))
     }
 
     async fn do_all(
@@ -420,6 +423,7 @@ impl<'a> Run<'a> {
                     is_icon: matches!(job, Job::Icon(_)),
                     place,
                     tried: vec![],
+                    misses: Misses::default(),
                 };
                 running.spawn(async move {
                     let found = asker.find(&job).await;
@@ -538,17 +542,16 @@ impl<'a> Run<'a> {
     fn settle(&mut self, is_end: bool) -> Result<(), StoreError> {
         let last_answer = self.pictures.tools.pace.last_answer();
         for (job, unreached) in std::mem::take(&mut self.unreached) {
-            let counts = match unreached.fault(last_answer) {
-                Fault::Host => true,
-                _ if !is_end => {
-                    self.unreached.push((job, unreached));
-                    continue;
-                }
-                Fault::Unclear => self.pictures.calls().doubted.contains(&unreached.host),
-                Fault::Ours => continue,
-            };
-            if counts {
-                self.pictures.calls().doubted.remove(&unreached.host);
+            let fault = unreached.fault(last_answer);
+            if fault != Fault::Host && !is_end {
+                self.unreached.push((job, unreached));
+                continue;
+            }
+            if fault == Fault::Ours {
+                continue;
+            }
+            let was_doubted = self.pictures.calls().doubted.remove(&unreached.host);
+            if fault == Fault::Host || was_doubted {
                 self.save(&job, &Outcome::Failed)?;
             } else {
                 self.pictures.calls().doubted.insert(unreached.host);
@@ -581,8 +584,8 @@ struct Asked {
     full_feeds: HashSet<Uuid>,
     full_hosts: HashSet<Host>,
     is_day_full: bool,
-    /// How many requests were started.
-    requests: usize,
+    /// How many pages of articles were asked for.
+    pages: usize,
     /// Whether no more may be started.
     is_over: bool,
     error: Option<StoreError>,
@@ -729,37 +732,34 @@ struct Asker {
     place: Option<Place>,
     /// The pictures that were asked for.
     tried: Vec<Url>,
+    misses: Misses,
 }
 
 impl Asker {
     async fn find(mut self, job: &Job) -> Found {
-        let mut misses = Misses::default();
         let made = match job {
-            Job::Icon(job) => self.icon(job, &mut misses).await,
-            Job::Thumbnail(job) => match &job.from {
-                From::Pictures(pictures) => {
-                    let pictures = pictures.iter();
-                    self.first(pictures, kept_thumbnail, &mut misses).await
-                }
-                From::Page(page) => match self.picture_of_page(job.article, page).await {
-                    Ok(picture) => {
-                        let pictures = picture.iter();
-                        self.first(pictures, kept_thumbnail, &mut misses).await
-                    }
-                    Err(miss) => {
-                        misses.add(miss);
-                        None
-                    }
-                },
-            },
+            Job::Icon(job) => self.icon(job).await,
+            Job::Thumbnail(job) => {
+                let pictures = match &job.from {
+                    From::Pictures(pictures) => pictures.clone(),
+                    From::Page(page) => match self.picture_of_page(job.article, page).await {
+                        Ok(picture) => picture.into_iter().collect(),
+                        Err(miss) => {
+                            self.misses.add(miss);
+                            vec![]
+                        }
+                    },
+                };
+                self.first(pictures.iter(), kept_thumbnail).await
+            }
         };
-        made.map_or_else(|| misses.end(), Found::Is)
+        made.map_or_else(|| self.misses.end(), Found::Is)
     }
 
-    async fn icon(&mut self, job: &IconJob, misses: &mut Misses) -> Option<Outcome> {
+    async fn icon(&mut self, job: &IconJob) -> Option<Outcome> {
         let offered = job.offered.iter();
         if job.offered_first
-            && let Some(made) = self.first(offered.clone(), small::icon, misses).await
+            && let Some(made) = self.first(offered.clone(), small::icon).await
         {
             return Some(made);
         }
@@ -768,18 +768,18 @@ impl Asker {
                 Ok(page) => off_thread(move || icon_links(&page.body, &page.final_url)).await,
                 Err(Miss::Nothing) => Some(icon_links("", &job.site)),
                 Err(miss) => {
-                    misses.add(miss);
+                    self.misses.add(miss);
                     None
                 }
             };
             let links = links.unwrap_or_default();
             let most = FOR_ICON - 1 - offered.len();
             let links = links.iter().take(most);
-            if let Some(made) = self.first(links, small::icon, misses).await {
+            if let Some(made) = self.first(links, small::icon).await {
                 return Some(made);
             }
         }
-        self.first(offered, square_icon, misses).await
+        self.first(offered, square_icon).await
     }
 
     /// The picture that a page names in its head. An error when nobody may use it.
@@ -796,12 +796,7 @@ impl Asker {
     }
 
     /// The small copy of the first of these that can be used.
-    async fn first(
-        &mut self,
-        pictures: impl Iterator<Item = &Url>,
-        make: Make,
-        misses: &mut Misses,
-    ) -> Option<Outcome> {
+    async fn first(&mut self, pictures: impl Iterator<Item = &Url>, make: Make) -> Option<Outcome> {
         for address in pictures {
             if self.tried.contains(address) {
                 continue;
@@ -812,7 +807,7 @@ impl Asker {
                     let address = address.clone();
                     return Some(Outcome::Made { address, file });
                 }
-                Err(miss) => misses.add(miss),
+                Err(miss) => self.misses.add(miss),
             }
         }
         None
@@ -881,7 +876,7 @@ impl Asker {
         let Some(counted) = counted else {
             return Err(Miss::PutOff);
         };
-        self.room.asked().requests += 1;
+        self.room.asked().pages += usize::from(is_page && !self.is_icon);
         let read = Arc::new(AtomicU64::new(0));
         let request = Request {
             url: url.clone(),
