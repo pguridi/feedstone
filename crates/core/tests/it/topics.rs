@@ -3,7 +3,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::common::{
-    TestStore, catalogue_feed, is_not_allowed, is_not_found, item, paragraph, published_ago, url,
+    STORY, TestStore, catalogue_feed, is_not_allowed, is_not_found, item, paragraph, published_ago,
+    url,
 };
 use feedstone_core::catalogue::topics;
 use feedstone_core::extract::tags::clean_tags;
@@ -15,7 +16,6 @@ use url::Url;
 use uuid::Uuid;
 
 const TODAY: Date = date(2026, 12, 29);
-const STORY: &str = "https://news.example/story";
 
 impl TestStore {
     fn topics(&self) -> Topics {
@@ -34,15 +34,6 @@ impl TestStore {
 
     fn topics_of(&self, feed: Uuid) -> Vec<&'static str> {
         self.info(feed).topics
-    }
-
-    /// Has the story with an entry of this feed, which came from this site.
-    fn tells(&self, feed: Uuid, site: &str) -> Uuid {
-        self.created(NewItem {
-            link: Some(url(STORY)),
-            origin: Some(url(&format!("https://{site}/"))),
-            ..published_ago(item(feed, &format!("{site}-story")), 1)
-        })
     }
 }
 

@@ -5,7 +5,6 @@ use std::time::Duration;
 use crate::common::{TestStore, url};
 use cpu_time::ThreadTime;
 use feedstone_core::store::FeedTopic;
-use jiff::Timestamp;
 use jiff::civil::date;
 use uuid::Uuid;
 
@@ -163,7 +162,7 @@ fn a_damaged_pick_stops_no_merge_of_addresses() {
     t.choose_topic(feeds[0], "space");
     let day = date(2026, 12, 27);
     t.posts(feeds[0], 1, 0..3);
-    t.store.home(Timestamp::now(), day, None).unwrap();
+    t.open_home(day);
     t.damage_a_pick();
     t.merge(feeds);
     let picks = t.picks_of(day);

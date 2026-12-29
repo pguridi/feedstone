@@ -22,6 +22,8 @@ use uuid::Uuid;
 mod folder;
 pub use folder::TestFolder;
 
+pub const STORY: &str = "https://news.example/story";
+
 /// A store in its own folder, which is removed afterwards.
 pub struct TestStore {
     pub store: Store,
@@ -463,10 +465,23 @@ impl TestStore {
         posts.collect()
     }
 
+    /// Has the story with an entry of this feed, which came from this site.
+    pub fn tells(&self, feed: Uuid, site: &str) -> Uuid {
+        self.created(NewItem {
+            link: Some(url(STORY)),
+            origin: Some(url(&format!("https://{site}/"))),
+            ..published_ago(item(feed, &format!("{site}-story")), 1)
+        })
+    }
+
+    pub fn open_home(&self, day: Date) {
+        self.store.home(Timestamp::now(), day, None).unwrap();
+    }
+
     /// Picks an article of this feed on this day, which is done afterwards.
     pub fn pick_once(&self, feed: Uuid, day: Date) {
         let id = self.post(feed, &format!("{feed}-once"), 1);
-        self.store.home(Timestamp::now(), day, None).unwrap();
+        self.open_home(day);
         assert!(self.picks_of(day).contains_key(&id));
         self.store.set_done(id, true).unwrap();
     }
@@ -475,13 +490,13 @@ impl TestStore {
     /// it is the second one, because its article is newer.
     pub fn last_place(&self, day: Date, feeds: [Uuid; 2]) -> Uuid {
         self.posts(self.follow_known("universe_today"), 1, 0..10);
-        self.store.home(Timestamp::now(), day, None).unwrap();
+        self.open_home(day);
         // One that is already full makes room by hand.
         let one = "UPDATE daily_pick SET deleted_at = updated_at WHERE id = (
             SELECT id FROM daily_pick WHERE day = ?1 AND deleted_at IS NULL LIMIT 1)";
         assert_eq!(self.sql().execute(one, [day.to_string()]).unwrap(), 1);
         let both = feeds.map(|feed| self.post(feed, &format!("{feed}-last"), 1));
-        self.store.home(Timestamp::now(), day, None).unwrap();
+        self.open_home(day);
         let picks = self.picks_of(day);
         let place = both.iter().position(|id| picks.contains_key(id));
         assert_eq!(picks.len(), 10);

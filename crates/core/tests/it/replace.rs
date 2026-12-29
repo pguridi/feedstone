@@ -3,12 +3,11 @@
 use std::collections::HashMap;
 use std::thread;
 
-use crate::common::{TestStore, days_ago, is_not_found, item, published_ago, url};
+use crate::common::{TestStore, days_ago, is_not_found, item, url};
 use feedstone_core::settings::Interval;
 use feedstone_core::store::{
-    FeedError, FeedInfo, FeedTopic, NewFeed, NewItem, Node, Outline, Replaced, StoreError,
+    FeedError, FeedInfo, FeedTopic, NewFeed, Node, Outline, Replaced, StoreError,
 };
-use jiff::Timestamp;
 use jiff::civil::{Date, date};
 use url::Url;
 use uuid::Uuid;
@@ -730,8 +729,15 @@ const SECOND: Date = date(2026, 12, 28);
 const SETS: u64 = 40;
 
 impl TestStore {
-    fn open_home(&self, day: Date) {
-        self.store.home(Timestamp::now(), day, None).unwrap();
+    /// A feed that stopped, with three picks.
+    fn picked(&self) -> Uuid {
+        self.store.set_topics(&["space"]).unwrap();
+        let old = self.new_feed("old");
+        self.choose_topic(old, "space");
+        self.posts(old, 1, 0..3);
+        self.open_home(FIRST);
+        self.stop(old, days_ago(1));
+        old
     }
 }
 
@@ -795,13 +801,8 @@ fn turns_find_their_way_back_in_any_order() {
 #[test]
 fn a_damaged_pick_stops_no_replacement() {
     let t = TestStore::new();
-    t.store.set_topics(&["space"]).unwrap();
-    let old = t.new_feed("old");
-    t.choose_topic(old, "space");
-    t.posts(old, 1, 0..3);
-    t.open_home(FIRST);
+    let old = t.picked();
     t.damage_a_pick();
-    t.stop(old, days_ago(1));
     let replaced = t.replace(old).unwrap();
     let of = |feed: Uuid| {
         let picks = t.picks_of(FIRST).into_values();
@@ -820,22 +821,17 @@ fn undo_leaves_a_pick_that_another_feed_got() {
     let [list, news] = ["list", "news"].map(|name| t.new_feed(name));
     t.choose_topic(list, "space");
     t.choose_topic(news, "rust");
-    let told = [(list, "list.example"), (news, "news.example")].map(|(feed, site)| {
-        t.created(NewItem {
-            link: Some(url("https://news.example/story")),
-            origin: Some(url(&format!("https://{site}/"))),
-            ..published_ago(item(feed, site), 1)
-        })
-    });
+    let story = t.tells(list, "list.example");
+    t.tells(news, "news.example");
     t.open_home(FIRST);
-    assert_eq!(t.picks_of(FIRST)[&told[0]].0, Some(list));
+    assert_eq!(t.picks_of(FIRST)[&story].0, Some(list));
     t.stop(list, days_ago(1));
     let replaced = t.replace(list).unwrap();
-    assert_eq!(t.picks_of(FIRST)[&told[0]].0, Some(replaced.new));
+    assert_eq!(t.picks_of(FIRST)[&story].0, Some(replaced.new));
     t.store.set_topics(&["rust"]).unwrap();
     t.store.close_day(FIRST).unwrap();
     let picks = t.picks_of(FIRST);
-    assert_eq!(picks[&told[0]].0, Some(news));
+    assert_eq!(picks[&story].0, Some(news));
     t.store.undo_replacement(&replaced).unwrap();
     assert_eq!(t.picks_of(FIRST), picks);
 }
@@ -844,12 +840,7 @@ fn undo_leaves_a_pick_that_another_feed_got() {
 #[test]
 fn undo_gives_back_the_turns_of_later_days_too() {
     let t = TestStore::new();
-    t.store.set_topics(&["space"]).unwrap();
-    let old = t.new_feed("old");
-    t.choose_topic(old, "space");
-    t.posts(old, 1, 0..3);
-    t.open_home(FIRST);
-    t.stop(old, days_ago(1));
+    let old = t.picked();
     let replaced = t.replace(old).unwrap();
     t.store.restore_feed(old).unwrap();
     t.open_home(SECOND);

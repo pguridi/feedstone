@@ -7,7 +7,7 @@ use jiff::civil::Date;
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef};
 use rusqlite::{
-    Connection, OptionalExtension, Params, Row, Transaction, TransactionBehavior, params,
+    Connection, OptionalExtension, Params, Row, Statement, Transaction, TransactionBehavior, params,
 };
 use serde::Deserialize;
 use uuid::Uuid;
@@ -90,6 +90,7 @@ impl Store {
             }
             return Ok(());
         }
+        // A larger set is from "show more" too, in a version that did not note it yet.
         let taken = match has_topics && is_full.is_none() && size <= PICKS {
             true => take_back(&tx, now, local_day)?,
             false => vec![],
@@ -215,7 +216,7 @@ fn fill(tx: &Transaction, now: Timestamp, today: Date) -> rusqlite::Result<Fille
 }
 
 /// Whether the day is closed. `Some(false)` when it may only fill its free places: a refresh ended before its set was
-/// started, topics were chosen after it was closed, or the user pressed "show more".
+/// started, topics were chosen after it was closed, or the user pressed "show more". `None` when none of these.
 fn is_full(tx: &Transaction, day: Date) -> rusqlite::Result<Option<bool>> {
     tx.prepare_cached("SELECT is_full FROM closed_day WHERE day = ?1 AND deleted_at IS NULL")?
         .query_row([Day(day)], |row| row.get(0))
@@ -270,6 +271,12 @@ pub(super) fn reopen_last_day(tx: &Transaction, now: &Time) -> rusqlite::Result<
     Ok(())
 }
 
+/// The IDs that a statement returns, without damaged ones.
+fn ids(statement: &mut Statement, params: impl Params) -> rusqlite::Result<Vec<Uuid>> {
+    let rows = statement.query_map(params, |row| Ok(row.get::<_, Id>(0)?.0))?;
+    Ok(collect_readable(rows)?.0)
+}
+
 /// Takes the new picks of a day back that the user has not opened, saved or finished. Returns them.
 fn take_back(tx: &Transaction, now: Timestamp, day: Date) -> rusqlite::Result<Vec<Uuid>> {
     let mut take = tx.prepare_cached(
@@ -282,10 +289,7 @@ fn take_back(tx: &Transaction, now: Timestamp, day: Date) -> rusqlite::Result<Ve
          )
          RETURNING id",
     )?;
-    let taken = take.query_map(params![Day(day), Time(now)], |row| {
-        Ok(row.get::<_, Id>(0)?.0)
-    })?;
-    Ok(collect_readable(taken)?.0)
+    ids(&mut take, params![Day(day), Time(now)])
 }
 
 /// Gives the places that are still free to the newest picks of those that were taken back. They can be too old to
@@ -306,9 +310,8 @@ fn keep_old_picks(
          WHERE day = ?1 AND deleted_at IS NOT NULL AND on_home
          ORDER BY sort_date DESC, article_id DESC",
     )?;
-    let gone = gone.query_map([Day(day)], |row| Ok(row.get::<_, Id>(0)?.0))?;
-    let gone = collect_readable(gone)?.0.into_iter();
-    let kept = gone.filter(|pick| taken.contains(pick));
+    let gone = ids(&mut gone, [Day(day)])?;
+    let kept = gone.into_iter().filter(|pick| taken.contains(pick));
     for pick in kept.take(missing as usize) {
         tx.prepare_cached(
             "UPDATE daily_pick SET deleted_at = NULL, updated_at = ?2 WHERE id = ?1",
@@ -331,10 +334,7 @@ pub(super) fn move_turns(
          WHERE feed_id = ?1 AND deleted_at IS NULL
          RETURNING id",
     )?;
-    let moved = give.query_map(params![Id(from), Id(to), now], |row| {
-        Ok(row.get::<_, Id>(0)?.0)
-    })?;
-    Ok(collect_readable(moved)?.0)
+    ids(&mut give, params![Id(from), Id(to), now])
 }
 
 /// Gives a feed the turns that `move_turns` took from it, with the copies that later days made of those picks.
@@ -357,10 +357,10 @@ pub(super) fn give_turns_back(
     let mut given = vec![];
     for pick in picks {
         for holder in holders {
-            let rows = give.query_map(params![Id(*pick), Id(*holder), Id(feed), now], |row| {
-                Ok(row.get::<_, Id>(0)?.0)
-            })?;
-            given.extend(collect_readable(rows)?.0);
+            given.extend(ids(
+                &mut give,
+                params![Id(*pick), Id(*holder), Id(feed), now],
+            )?);
         }
     }
     Ok(given)
