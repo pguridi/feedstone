@@ -13,8 +13,10 @@ use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 use url::Url;
 use uuid::Uuid;
-use wiremock::matchers::{any, path};
+use wiremock::matchers::path;
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+
+use crate::common::serving;
 
 /// What is asked from a server at a time.
 const CHUNK: usize = 512 * 1024;
@@ -150,12 +152,6 @@ fn redirect_to(place: &str) -> ResponseTemplate {
 async fn route(server: &MockServer, at: &str, answer: impl Respond + 'static) {
     let route = Mock::given(path(at)).respond_with(answer);
     route.mount(server).await;
-}
-
-async fn serving(answer: impl Respond + 'static) -> MockServer {
-    let server = MockServer::start().await;
-    Mock::given(any()).respond_with(answer).mount(&server).await;
-    server
 }
 
 /// The paths that were asked, in order.
