@@ -34,7 +34,7 @@ export const ArticleRow = memo(function ArticleRow({ card, isPick, isCompact, ha
 }) {
   const { t, i18n } = useTranslation();
   const time = <bdi className="text-xs whitespace-nowrap text-muted-foreground">{timeAgo(card.date, now, i18n.language)}</bdi>;
-  const reason = card.reason && <span className={cn("text-primary", !isCompact && aside)}>{t(`home.reasons.${card.reason.code}`)}</span>;
+  const reason = card.reason && <span className={cn("text-primary", isCompact ? "mt-[3px] block truncate text-xs" : aside)}>{t(`home.reasons.${card.reason.code}`)}</span>;
   return (
     <button
       type="button"
@@ -77,9 +77,9 @@ export const ArticleRow = memo(function ArticleRow({ card, isPick, isCompact, ha
         */}
         <span
           dir="auto"
-          className={cn("mt-[3px] flex text-xs text-muted-foreground", isCompact && "-m-px mt-[2px] h-[calc(1rem+2px)] flex-wrap gap-x-[7px] overflow-hidden p-px")}
+          className={cn("flex text-xs text-muted-foreground", !isCompact ? "mt-[3px]" : "-mx-px mt-[2px] -mb-px h-[calc(1rem+2px)] flex-wrap gap-x-[7px] overflow-hidden p-px")}
         >
-          <span className={cn("flex min-w-0 items-center gap-[7px]", isCompact ? "flex-[1_1_8rem]" : "flex-1")}>
+          <span className="flex min-w-0 flex-[1_1_8rem] items-center gap-[7px]">
             <SiteIcon file={card.icon} name={card.site} size={16} />
             <span className="truncate">{card.site}</span>
             {!isCompact && (reason ?? (card.tags[0] && <span className={aside}>{card.tags[0]}</span>))}
@@ -91,9 +91,9 @@ export const ArticleRow = memo(function ArticleRow({ card, isPick, isCompact, ha
               </>
             )}
           </span>
-          {isCompact && <span className="shrink-0">{time}</span>}
+          {isCompact && time}
         </span>
-        {isCompact && reason && <span className="mt-[3px] block truncate text-xs">{reason}</span>}
+        {isCompact && reason}
       </span>
       {hasPictures && (
         <SmallPicture

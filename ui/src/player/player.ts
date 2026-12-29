@@ -1,4 +1,5 @@
 import type { Api } from "@/api";
+import { createStore } from "@/hooks/createStore";
 import { isSame } from "@/hooks/isSame";
 import { createDeck, type Deck, type DeckOptions, type DeckState } from "./deck";
 import type { Media, Track } from "./tracks";
@@ -18,22 +19,6 @@ const REST = 30;
 
 const isSameTrack = (a: Media, b: Media) =>
   a.articleId === b.articleId && (a.item === "episode" || b.item === "episode" ? a.item === b.item : a.hash === b.hash);
-
-function createStore<T>(first: T) {
-  let value = first;
-  const listeners = new Set<() => void>();
-  return {
-    get: () => value,
-    set: (next: T) => {
-      value = next;
-      listeners.forEach((listener) => listener());
-    },
-    subscribe: (listener: () => void) => {
-      listeners.add(listener);
-      return () => void listeners.delete(listener);
-    },
-  };
-}
 
 /** Tells Rust whether something plays: one call at a time, so that the newest state is the last one. */
 function createReport(api: Api) {
