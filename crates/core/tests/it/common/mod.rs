@@ -16,9 +16,18 @@ use feedstone_core::store::{
 use rusqlite::Connection;
 use url::Url;
 use uuid::Uuid;
+use wiremock::matchers::any;
+use wiremock::{Mock, MockServer, Respond};
 
 mod folder;
 pub use folder::TestFolder;
+
+/// A server that answers so to every request.
+pub async fn serving(answer: impl Respond + 'static) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(any()).respond_with(answer).mount(&server).await;
+    server
+}
 
 /// A store in its own folder, which is removed afterwards.
 pub struct TestStore {

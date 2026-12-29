@@ -8,12 +8,14 @@ use url::Url;
 
 mod address;
 mod client;
+mod key;
 mod server;
 
 pub(crate) use address::is_private_ip;
-pub use address::is_public;
+pub use address::{AddressError, Reach, is_public};
 pub use client::Fetcher;
 pub(crate) use client::decode;
+pub use key::{KeyAnswer, KeyError, KeyFetcher, Limits, Secret, SetupError};
 pub use server::{Account, ServerError, ServerFetcher};
 
 /// Whether a link leads to a web page or file, the only kind that is fetched.

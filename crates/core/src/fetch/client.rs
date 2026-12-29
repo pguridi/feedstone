@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::error::Error;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -15,13 +15,13 @@ use reqwest::header::{
     ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_RANGE, CONTENT_TYPE, ETAG, HeaderMap, HeaderName,
     IF_MODIFIED_SINCE, IF_NONE_MATCH, IF_RANGE, LAST_MODIFIED, LOCATION, RANGE, RETRY_AFTER,
 };
-use reqwest::{Client, ClientBuilder, RequestBuilder, redirect};
-use tokio::time::{Instant, timeout_at};
+use reqwest::{Client, ClientBuilder, RequestBuilder, redirect, retry};
+use tokio::time::{Instant, timeout, timeout_at};
 use url::{Host, Url};
 
 use super::{
-    FetchError, PartFault, PartRequest, PartResponse, Request, Response, is_private_ip, is_public,
-    is_web,
+    AddressError, FetchError, PartFault, PartRequest, PartResponse, Reach, Request, Response,
+    is_private_ip, is_public, is_web,
 };
 
 const USER_AGENT: &str = "feedstone/0.1";
@@ -37,10 +37,15 @@ const MAX_PART_REDIRECTS: usize = 10;
 /// has to say so.
 const PING_AFTER: Duration = Duration::from_secs(10);
 const PING_LIMIT: Duration = Duration::from_secs(5);
+/// Of a connection that gets a login. Shorter than the pause between two syncs, so that each asks again
+/// where a name leads to, and none waits for a connection that died in sleep.
+const IDLE: Duration = Duration::from_secs(5);
 /// The longest wait that is reported, about 136 years.
 const FOREVER: Duration = Duration::from_secs(u32::MAX as u64);
 /// How much of a page is searched for its encoding.
 const ENCODING_SEARCH_BYTES: usize = 1024;
+/// OpenRouter says with it when to ask again, where it sends no `retry-after`.
+const RATE_LIMIT_RESET: HeaderName = HeaderName::from_static("x-ratelimit-reset");
 /// The compressions a server may use. Other values of `Content-Encoding` are mistakes, such as
 /// `utf-8`, and leave the text readable.
 const COMPRESSIONS: [&str; 6] = ["gzip", "x-gzip", "deflate", "br", "zstd", "compress"];
@@ -77,7 +82,8 @@ impl Begun {
     }
 
     async fn load(self, only_head: bool) -> Result<Response<Vec<u8>>, FetchError> {
-        let body = read(self.url, self.response, &self.req, only_head);
+        let (max_bytes, count) = (self.req.max_bytes, self.req.read.as_deref());
+        let body = read(self.url, self.response, max_bytes, count, only_head);
         let loaded = timeout_at(self.deadline, body).await;
         loaded.unwrap_or(Err(FetchError::Timeout))
     }
@@ -395,6 +401,23 @@ pub(super) fn client() -> ClientBuilder {
         .http2_keep_alive_timeout(PING_LIMIT)
 }
 
+/// The settings of a client that knows a password or a key, for one server. It repeats nothing.
+pub(super) fn client_with_login(
+    address: &Url,
+    reach: Reach,
+    names: impl Resolve + 'static,
+) -> Result<ClientBuilder, AddressError> {
+    let is_allowed = reach.check(address)?;
+    let client = client()
+        .retry(retry::never())
+        .pool_idle_timeout(IDLE)
+        .https_only(address.scheme() == "https");
+    Ok(match is_allowed {
+        Some(is_allowed) => client.dns_resolver(Only { is_allowed, names }),
+        None => client,
+    })
+}
+
 /// Whether a server did not even answer the pings of HTTP/2. No other time limit is set in the client.
 fn is_dead(error: &reqwest::Error) -> bool {
     error.is_timeout() && !error.is_connect()
@@ -487,13 +510,14 @@ fn head_end(body: &[u8], from: usize) -> Option<usize> {
     Some(from + start + length)
 }
 
+/// Reads an answer. `count` gets every byte of the body that arrives, after unpacking.
 pub(super) async fn read(
     mut final_url: Url,
     mut response: reqwest::Response,
-    req: &Request,
+    max_bytes: usize,
+    count: Option<&AtomicU64>,
     only_head: bool,
 ) -> Result<Response<Vec<u8>>, FetchError> {
-    let max_bytes = req.max_bytes;
     let mut body = Vec::new();
     if response.status().is_success() {
         // The client removes this header when it decompresses, so what is left was not decoded.
@@ -507,8 +531,8 @@ pub(super) async fn read(
         }
         // Chunks arrive decompressed, so a small file that expands is stopped too.
         while let Some(chunk) = response.chunk().await.map_err(fetch_error)? {
-            if let Some(read) = &req.read {
-                read.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            if let Some(count) = count {
+                count.fetch_add(chunk.len() as u64, Ordering::Relaxed);
             }
             let room = max_bytes - body.len();
             if !only_head && chunk.len() > room {
@@ -542,6 +566,29 @@ pub(super) async fn read(
     })
 }
 
+/// What arrives of a body in this time, up to `max_bytes`. An error only ends it.
+pub(super) async fn start_of_body(
+    response: &mut reqwest::Response,
+    max_bytes: usize,
+    time: Duration,
+    count: Option<&AtomicU64>,
+) -> Vec<u8> {
+    let mut start = Vec::new();
+    let fill = async {
+        while start.len() < max_bytes
+            && let Ok(Some(chunk)) = response.chunk().await
+        {
+            if let Some(count) = count {
+                count.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            }
+            let room = max_bytes - start.len();
+            start.extend_from_slice(&chunk[..chunk.len().min(room)]);
+        }
+    };
+    let _ = timeout(time, fill).await;
+    start
+}
+
 /// The length of the whole file, if the answer says that it holds just the bytes from `start` to `last`
 /// of it, or to its end.
 fn total(headers: &HeaderMap, start: u64, last: u64) -> Option<u64> {
@@ -561,9 +608,7 @@ fn total(headers: &HeaderMap, start: u64, last: u64) -> Option<u64> {
 
 /// Digits only: `parse` would also take a sign.
 fn number(text: &str) -> Option<u64> {
-    text.bytes()
-        .all(|c| c.is_ascii_digit())
-        .then(|| text.parse().ok())?
+    is_number(text).then(|| text.parse().ok())?
 }
 
 /// Adds exactly `length` bytes to `bytes`. After an error, those that came before it are there.
@@ -609,9 +654,37 @@ fn header(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
     headers.get(name)?.to_str().ok()
 }
 
+/// How long an AI asks us to wait. `retry-after` comes first, as OpenRouter says.
+pub(super) fn asked_wait(headers: &HeaderMap) -> Option<Duration> {
+    let retry_after = header(headers, RETRY_AFTER).and_then(wait);
+    retry_after.or_else(|| header(headers, RATE_LIMIT_RESET).and_then(wait_until))
+}
+
+/// Reads a time in seconds or milliseconds since 1970. One in the past means no wait, and one that is too
+/// far to count becomes `FOREVER`.
+fn wait_until(time: &str) -> Option<Duration> {
+    /// As seconds in the year 5138, as milliseconds in 1973.
+    const FIRST_IN_MILLIS: u64 = 100_000_000_000;
+    if !is_number(time) {
+        return None;
+    }
+    let time = match time.parse().unwrap_or(u64::MAX) {
+        seconds @ ..FIRST_IN_MILLIS => Duration::from_secs(seconds),
+        millis => Duration::from_millis(millis),
+    };
+    let now = Timestamp::now().duration_since(Timestamp::UNIX_EPOCH);
+    let now = now.try_into().unwrap_or(Duration::ZERO);
+    Some(time.saturating_sub(now).min(FOREVER))
+}
+
+/// Digits only. It can still be too large for any type.
+fn is_number(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|c| c.is_ascii_digit())
+}
+
 /// Reads `Retry-After`: seconds, or a date. What is too long to count becomes `FOREVER`.
 fn wait(value: &str) -> Option<Duration> {
-    if !value.is_empty() && value.bytes().all(|c| c.is_ascii_digit()) {
+    if is_number(value) {
         let seconds = value.parse::<u32>();
         return Some(seconds.map_or(FOREVER, |seconds| Duration::from_secs(seconds.into())));
     }
