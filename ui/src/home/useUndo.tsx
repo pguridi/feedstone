@@ -75,3 +75,6 @@ export function useUndo() {
     tell,
   };
 }
+
+/** What other work can say in that one message. */
+export type Messages = Pick<ReturnType<typeof useUndo>, "offerUndo" | "fail">;

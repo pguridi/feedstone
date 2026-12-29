@@ -180,7 +180,7 @@ link: string, };
 
 export type Replaced = { feed: FeedInfo, 
 /**
- * Whether the user followed it already, so Undo must not remove it.
+ * Whether the user followed it already. It then keeps its own folders and settings.
  */
 wasThere: boolean, };
 

@@ -88,6 +88,13 @@ pub struct FeedInfo {
     pub stopped: Option<Stopped>,
 }
 
+impl FeedInfo {
+    /// As in `FetchState`.
+    pub(crate) fn waits_for_user(&self) -> bool {
+        self.stopped.is_some() && self.last_error == Some(FeedError::OtherFeed)
+    }
+}
+
 /// A feed that failed on so many days that it is asked only once a month.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stopped {
@@ -154,6 +161,13 @@ pub struct FetchState {
     pub stopped_at: Option<Timestamp>,
 }
 
+impl FetchState {
+    /// Whether the feed answers again, but seems to be another one, so that only the user can go on.
+    pub(crate) fn waits_for_user(&self) -> bool {
+        self.stopped_at.is_some() && self.last_error == Some(FeedError::OtherFeed)
+    }
+}
+
 /// The days on which a feed failed in a row, as far as they were counted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Failing {
@@ -171,36 +185,11 @@ impl Store {
     /// that was removed starts anew, but private if it was: only `restore_feed` keeps its places and
     /// all that was chosen for it.
     pub fn add_feed(&self, url: &Url, title: &str, site: Option<&Url>) -> Result<Uuid, StoreError> {
-        let site = site.and_then(|site| shown_site(site, url));
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let known: Option<Id> = tx
-            .query_row(
-                "SELECT id FROM feed WHERE url = ?1",
-                [url.as_str()],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let before = known.map(|feed| title_of(&tx, feed.0)).transpose()?;
-        let feed: Id = tx.query_row(
-            "INSERT INTO feed (id, url, title, site) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (url) DO UPDATE SET title = excluded.title, site = excluded.site
-             RETURNING id",
-            params![
-                Id(Uuid::now_v7()),
-                url.as_str(),
-                title,
-                site.as_ref().map(Url::as_str)
-            ],
-            |row| row.get(0),
-        )?;
-        start_subscription(&tx, feed.0)?;
-        // Otherwise all its articles would be indexed again for nothing.
-        if before.is_some() && before != Some(title_of(&tx, feed.0)?) {
-            search::renamed(&tx, feed.0)?;
-        }
+        let feed = add_feed(&tx, url, title, site)?;
         tx.commit()?;
-        Ok(feed.0)
+        Ok(feed)
     }
 
     /// Gives a feed its first title and site, when it was added without a title. Later ones change
@@ -225,25 +214,16 @@ impl Store {
     /// Unsubscribes from a feed. Its articles leave Home, and the saved ones stay in the saved
     /// list. Everything is kept for `restore_feed`.
     pub fn remove_feed(&self, id: Uuid) -> Result<(), StoreError> {
-        self.change_subscription(
-            "UPDATE subscription SET
-                 deleted_at = ?2, updated_at = ?2, device_id = (SELECT id FROM device)
-             WHERE feed_id = ?1 AND deleted_at IS NULL",
-            params![Id(id), Time(Timestamp::now())],
-        )
+        match unfollow(&self.conn(), id, &Time(Timestamp::now()))? {
+            0 => Err(StoreError::NotFound),
+            _ => Ok(()),
+        }
     }
 
     /// Undoes `remove_feed`. The feed has its importance again. One that is not removed stays as it
     /// is.
     pub fn restore_feed(&self, id: Uuid) -> Result<(), StoreError> {
-        self.change_subscription(
-            "UPDATE subscription SET
-                 updated_at = iif(deleted_at IS NULL, updated_at, ?2),
-                 device_id = iif(deleted_at IS NULL, device_id, (SELECT id FROM device)),
-                 deleted_at = NULL
-             WHERE feed_id = ?1",
-            params![Id(id), Time(Timestamp::now())],
-        )
+        restore_feed(&self.conn(), id)
     }
 
     /// The daily set is picked from important feeds. Picks made before stay.
@@ -291,12 +271,7 @@ impl Store {
         feeds.push(id);
         let now = Time(Timestamp::now());
         for feed in feeds {
-            tx.execute(
-                "UPDATE subscription SET
-                     private = ?3, updated_at = ?2, device_id = (SELECT id FROM device)
-                 WHERE feed_id = ?1",
-                params![Id(feed), now, private],
-            )?;
+            set_private(&tx, feed, Some(private), &now)?;
         }
         tx.commit()?;
         Ok(())
@@ -329,11 +304,7 @@ impl Store {
     /// Lets a feed reach one host and port on a private network, in place of the one before. Only
     /// after the user confirmed it.
     pub fn allow_host(&self, id: Uuid, host: &str, port: u16) -> Result<(), StoreError> {
-        let allowed = self.conn().execute(
-            "INSERT OR REPLACE INTO allowed_host (feed_id, host, port) VALUES (?1, ?2, ?3)",
-            params![Id(id), host, port],
-        );
-        allowed.map_err(not_found)?;
+        allow_host(&self.conn(), id, host, port).map_err(not_found)?;
         Ok(())
     }
 
@@ -491,10 +462,47 @@ impl Store {
     }
 }
 
+/// `Store::add_feed` in a transaction.
+pub(super) fn add_feed(
+    tx: &Transaction,
+    url: &Url,
+    title: &str,
+    site: Option<&Url>,
+) -> Result<Uuid, StoreError> {
+    let site = site.and_then(|site| shown_site(site, url));
+    let known: Option<Id> = tx
+        .query_row(
+            "SELECT id FROM feed WHERE url = ?1",
+            [url.as_str()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let before = known.map(|feed| title_of(tx, feed.0)).transpose()?;
+    let feed: Id = tx.query_row(
+        "INSERT INTO feed (id, url, title, site) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (url) DO UPDATE SET title = excluded.title, site = excluded.site
+         RETURNING id",
+        params![
+            Id(Uuid::now_v7()),
+            url.as_str(),
+            title,
+            site.as_ref().map(Url::as_str)
+        ],
+        |row| row.get(0),
+    )?;
+    start_subscription(tx, feed.0)?;
+    // Otherwise all its articles would be indexed again for nothing.
+    if before.is_some() && before != Some(title_of(tx, feed.0)?) {
+        search::renamed(tx, feed.0)?;
+    }
+    Ok(feed.0)
+}
+
 /// Subscribes to a stored feed. One that was removed starts anew, without its places and what was
 /// chosen for it. Only a private one stays private, or an export would show it to others without a
 /// word. One that is present stays as it is, and the answer is false. A stopped one counts as new for
-/// its server either way: following it again is how the user says that it works.
+/// its server either way: following it again is how the user says that it works. All that is lost or
+/// noted here has to be in `Removed` or `NotedOwner`, for the Undo of a replacement.
 pub(super) fn start_subscription(tx: &Transaction, feed: Uuid) -> rusqlite::Result<bool> {
     let now = Time(Timestamp::now());
     let starts = tx
@@ -515,14 +523,8 @@ pub(super) fn start_subscription(tx: &Transaction, feed: Uuid) -> rusqlite::Resu
         )?
         .execute(params![Id(Uuid::now_v7()), Id(feed), now])?;
     if starts > 0 {
-        tx.prepare_cached("DELETE FROM allowed_host WHERE feed_id = ?1")?
-            .execute([Id(feed)])?;
-        tx.prepare_cached(
-            "UPDATE folder_feed SET
-                 deleted_at = ?2, updated_at = ?2, device_id = (SELECT id FROM device)
-             WHERE feed_id = ?1 AND deleted_at IS NULL",
-        )?
-        .execute(params![Id(feed), now])?;
+        forget_host(tx, feed)?;
+        remove_places(tx, feed, &now)?;
     }
     let has_stopped = tx
         .prepare_cached("SELECT 1 FROM fetch_state WHERE feed_id = ?1 AND stopped_at IS NOT NULL")?
@@ -539,6 +541,41 @@ pub(super) fn start_subscription(tx: &Transaction, feed: Uuid) -> rusqlite::Resu
     Ok(starts > 0)
 }
 
+/// `Store::allow_host` for code that has the connection already.
+pub(super) fn allow_host(
+    conn: &Connection,
+    feed: Uuid,
+    host: &str,
+    port: u16,
+) -> rusqlite::Result<usize> {
+    conn.execute(
+        "INSERT OR REPLACE INTO allowed_host (feed_id, host, port) VALUES (?1, ?2, ?3)",
+        params![Id(feed), host, port],
+    )
+}
+
+pub(super) fn forget_host(conn: &Connection, feed: Uuid) -> rusqlite::Result<usize> {
+    conn.prepare_cached("DELETE FROM allowed_host WHERE feed_id = ?1")?
+        .execute([Id(feed)])
+}
+
+/// Where a feed stands in the folders.
+pub(super) fn places(conn: &Connection, feed: Uuid) -> rusqlite::Result<Vec<Id>> {
+    conn.prepare("SELECT id FROM folder_feed WHERE feed_id = ?1 AND deleted_at IS NULL")?
+        .query_map([Id(feed)], |row| row.get(0))?
+        .collect()
+}
+
+/// Takes a feed out of all folders.
+pub(super) fn remove_places(conn: &Connection, feed: Uuid, now: &Time) -> rusqlite::Result<usize> {
+    conn.prepare_cached(
+        "UPDATE folder_feed SET
+             deleted_at = ?2, updated_at = ?2, device_id = (SELECT id FROM device)
+         WHERE feed_id = ?1 AND deleted_at IS NULL",
+    )?
+    .execute(params![Id(feed), now])
+}
+
 /// The removed feeds that keep this one out of an export: see `private_page`.
 fn removed_spellings(conn: &Connection, feed: Uuid) -> rusqlite::Result<Vec<Uuid>> {
     let own = address(conn, feed)?.map(|url| page_key(&url));
@@ -552,6 +589,44 @@ fn removed_spellings(conn: &Connection, feed: Uuid) -> rusqlite::Result<Vec<Uuid
         Ok((page.is_some() && page == own).then_some(id))
     })?;
     Ok(collect_readable(removed)?.0.into_iter().flatten().collect())
+}
+
+/// `None` is until the user decides.
+pub(super) fn set_private(
+    conn: &Connection,
+    feed: Uuid,
+    private: Option<bool>,
+    now: &Time,
+) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE subscription SET
+             private = ?3, updated_at = ?2, device_id = (SELECT id FROM device)
+         WHERE feed_id = ?1",
+        params![Id(feed), now, private],
+    )
+}
+
+/// Unsubscribes from a feed, and does nothing for one that is not followed. Tells how many it were.
+pub(super) fn unfollow(conn: &Connection, feed: Uuid, now: &Time) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE subscription SET
+             deleted_at = ?2, updated_at = ?2, device_id = (SELECT id FROM device)
+         WHERE feed_id = ?1 AND deleted_at IS NULL",
+        params![Id(feed), now],
+    )
+}
+
+/// `Store::restore_feed` for code that has the connection already.
+pub(super) fn restore_feed(conn: &Connection, id: Uuid) -> Result<(), StoreError> {
+    change_subscription(
+        conn,
+        "UPDATE subscription SET
+             updated_at = iif(deleted_at IS NULL, updated_at, ?2),
+             device_id = iif(deleted_at IS NULL, device_id, (SELECT id FROM device)),
+             deleted_at = NULL
+         WHERE feed_id = ?1",
+        params![Id(id), Time(Timestamp::now())],
+    )
 }
 
 /// `Store::change_subscription` for code that has the connection already.
@@ -590,7 +665,7 @@ pub(super) fn address(conn: &Connection, feed: Uuid) -> rusqlite::Result<Option<
 }
 
 /// Never more of the address than its host, because the rest may hold a token.
-pub(super) fn own_title(title: &str, url: &Url) -> String {
+pub(crate) fn own_title(title: &str, url: &Url) -> String {
     match title {
         "" => url.host_str().unwrap_or_default(),
         title => title,

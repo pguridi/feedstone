@@ -5,10 +5,9 @@ import type { ImportReport } from "../api";
 import { useApi } from "../api/context";
 import { toErrorCode } from "../api/errors";
 import { useShown } from "../hooks/useShown";
+import { sentences } from "./name";
 
 type State = { is: "idle" | "busy" } | { is: "done" | "failed"; text: string };
-
-const sentences = (...parts: (string | false)[]) => parts.filter(Boolean).join(" ");
 
 /**
  * Imports and exports feeds. A large file takes a while, so this lives above the screens, which

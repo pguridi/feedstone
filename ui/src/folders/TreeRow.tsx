@@ -1,5 +1,5 @@
 import { cn } from "cn";
-import { ChevronRightIcon, StarIcon, XIcon } from "lucide-react";
+import { ChevronRightIcon, StarIcon, TriangleAlertIcon, XIcon } from "lucide-react";
 import { memo, type MouseEvent, type ReactNode, useId } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -89,7 +89,11 @@ export const TreeRow = memo(function TreeRow({
   const isWide = details !== undefined;
   const isMade = !isUnmade(id);
   const isEmpty = row.type === "folder" && isMade && row.isEmpty;
-  const text = isEmpty ? t("folders.empty") : unread > 0 && t("feeds.unread", { count: unread });
+  /** Where there is no room for its details, a mark takes the place of the number. */
+  const isStopped = !isWide && row.type === "feed" && row.feed.stopped !== null;
+  const text = isEmpty ? t("folders.empty")
+    : isStopped ? t("feeds.stopped.mark")
+    : unread > 0 && t("feeds.unread", { count: unread });
 
   const onClick = (event: MouseEvent<HTMLElement>) => {
     // The menu is drawn elsewhere, but its clicks come by here too.
@@ -138,7 +142,7 @@ export const TreeRow = memo(function TreeRow({
         // A folder has one line, beside a button that is taller.
         isWide && (row.type === "folder" ? "items-center py-0.5" : "items-start py-2"),
         isHolder && "font-semibold",
-        !isMade && "text-muted-foreground",
+        (!isMade || (isStopped && !isCurrent)) && "text-muted-foreground",
         isCurrent ? "bg-foreground/9 font-semibold" : isWide ? "hover:bg-foreground/4" : "hover:bg-foreground/7",
       )}
     >
@@ -185,7 +189,8 @@ export const TreeRow = memo(function TreeRow({
             isMenuOpen && "opacity-0",
           )}
         >
-          {!isEmpty && <span aria-hidden>{unread > MOST ? `${MOST}+` : unread}</span>}
+          {isStopped ? <TriangleAlertIcon aria-hidden className="size-3" />
+            : !isEmpty && <span aria-hidden>{unread > MOST ? `${MOST}+` : unread}</span>}
           <span id={`${uid}-unread`} className={isEmpty && level < DEEP ? undefined : "sr-only"}>{text}</span>
         </span>
       )}

@@ -8,7 +8,7 @@ use url::Url;
 use uuid::Uuid;
 
 use super::articles::update_lists;
-use super::feeds::address;
+use super::feeds::{address, places, remove_places, unfollow};
 use super::position::between;
 use super::{Id, Store, StoreError, Time, collect_readable, merge, or_missing, search};
 use crate::fetch::is_web;
@@ -156,12 +156,7 @@ fn merge_feeds(tx: &Transaction, feed: Uuid, other: Uuid) -> Result<(), StoreErr
     )?;
     move_places(tx, feed, other, &now)?;
     move_articles(tx, feed, other)?;
-    tx.execute(
-        "UPDATE subscription SET
-             deleted_at = ?2, updated_at = ?2, device_id = (SELECT id FROM device)
-         WHERE feed_id = ?1",
-        params![Id(feed), now],
-    )?;
+    unfollow(tx, feed, &now)?;
     search::renamed(tx, other)?;
     Ok(())
 }
@@ -323,15 +318,8 @@ fn by_look(entries: &[Entry]) -> [HashMap<Look<'_>, Option<Uuid>>; LOOKS] {
 fn move_places(tx: &Transaction, feed: Uuid, other: Uuid, now: &Time) -> rusqlite::Result<()> {
     let sql = "SELECT 1 FROM folder_feed WHERE feed_id = ?1 AND deleted_at IS NULL";
     let other_has_places = tx.prepare_cached(sql)?.exists([Id(other)])?;
-    let places: Vec<Id> = tx
-        .prepare(
-            "UPDATE folder_feed SET
-                 deleted_at = ?2, updated_at = ?2, device_id = (SELECT id FROM device)
-             WHERE feed_id = ?1 AND deleted_at IS NULL
-             RETURNING id",
-        )?
-        .query_map(params![Id(feed), now], |row| row.get(0))?
-        .collect::<Result<_, _>>()?;
+    let places = places(tx, feed)?;
+    remove_places(tx, feed, now)?;
     let is_one_implicit = places.is_empty() == other_has_places;
     for place in places {
         // Nothing where it stands already.

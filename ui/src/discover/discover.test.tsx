@@ -463,7 +463,7 @@ test.each([
   ["not_found", "did not answer as expected"],
   ["gone", "did not answer as expected"],
   ["not_a_feed", "did not answer as expected"],
-  ["blocked_address", "did not answer as expected"],
+  ["blocked_address", "leads to a private network, so feedstone does not open it."],
   ["storage", null],
   ["unknown", null],
   [new Error("no code"), null],
@@ -473,6 +473,20 @@ test.each([
   const alert = await within(row("Tide Tables")).findByRole("alert");
   if (text) expect(alert).toHaveTextContent(`feed of tide-tables.example ${text}`);
   else expect(alert).toHaveTextContent(/^The latest articles could not be loaded/);
+});
+
+test.each(["en", "es", "pt"])("in %s each failed look has a text of its own", (language) => {
+  const texts = Object.values(i18n.t("discover.look_errors", { lng: language, returnObjects: true }) as Record<string, string>);
+  expect(new Set(texts).size).toBe(texts.length);
+  const timeout = i18n.t("discover.look_errors.timeout", { lng: language, host: "a.example" });
+  expect(timeout).toMatch(/in time|a tiempo|a tempo/);
+});
+
+test("an article says how old it is", async () => {
+  const published = new Date(Date.now() - 3 * 60 * 60 * 1000 - 1000).toISOString();
+  const { user } = await showAll({ lookAtCatalogue: async () => [{ title: "Low water", published }] });
+  await user.click(inRow("Tide Tables", "Latest articles"));
+  expect(await within(row("Tide Tables")).findByText(/^3\s?h/)).toBeVisible();
 });
 
 test("a feed without articles says so, and that it was asked", async () => {

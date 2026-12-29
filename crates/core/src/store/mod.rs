@@ -46,10 +46,11 @@ pub use articles::{
 pub(crate) use articles::{start_of_descriptions, start_of_words};
 pub use catalogue::Mark;
 pub use counts::Unread;
-pub(crate) use feeds::shown_site;
 pub use feeds::{Failing, Feed, FeedError, FeedInfo, FeedOptions, FetchState, Stopped};
+pub(crate) use feeds::{own_title, shown_site};
 pub use folders::{Added, NewFeed, Node, Outline, RemovedFolder};
 pub use lists::ListId;
+pub use replace::Replaced;
 pub(crate) use stopped::MONTH;
 pub use stopped::{Sign, Traits};
 pub use versions::KeptVersion;
@@ -263,6 +264,7 @@ fn collect_readable<T>(
 }
 
 /// An ID as its 16 bytes.
+#[derive(Clone, Copy)]
 struct Id(Uuid);
 
 impl ToSql for Id {

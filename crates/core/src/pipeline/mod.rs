@@ -9,6 +9,7 @@ mod look;
 mod pace;
 mod page;
 mod refresh;
+mod replace;
 mod stopped;
 mod subscribe;
 
@@ -35,6 +36,7 @@ pub use page::{load_full, needs_page};
 pub use refresh::{
     Refresh, Refresher, Which, forgive_failure, is_due, is_paused, refresh, was_reached,
 };
+pub use replace::may_ask_site;
 pub use stopped::{Sign, sign_of};
 pub use subscribe::subscribe;
 
@@ -295,5 +297,29 @@ mod tests {
     async fn a_parser_that_panics_gives_an_error() {
         let parse = || -> Result<(), &str> { panic!("on purpose") };
         assert_eq!(off_thread(parse, "crashed").await, Err("crashed"));
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use std::collections::HashSet;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use uuid::Uuid;
+
+    use super::*;
+
+    /// One that reaches only these private hosts, with the folder of its database, which the test removes.
+    pub(super) fn refresher(allowed: HashSet<(String, u16)>) -> (Refresher, PathBuf) {
+        let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let refresher = Refresher::new(
+            Arc::new(Store::open(&folder.join("test.db")).unwrap()),
+            Arc::new(Fetcher::new(allowed)),
+            Arc::new(Sources::built_in()),
+            Arc::default(),
+        );
+        (refresher, folder)
     }
 }
