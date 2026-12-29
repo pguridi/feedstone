@@ -147,6 +147,13 @@ export interface Api {
    * site must never stand beside the name of another.
    */
   pictures(articleIds: string[]): Promise<CardPictures[]>;
+  /**
+   * The same for the cards on the screen that lack a thumbnail, from top to bottom. The user looks at them, so
+   * Rust fetches what it may, before all else, and `onInViewChanged` tells of it. Each call replaces the one
+   * before: what it does not name has left the screen. Call it when the user rests, not for each card that
+   * flies by. Rust takes 50 cards of one call, and has a limit for each minute and each day.
+   */
+  picturesInView(articleIds: string[]): Promise<CardPictures[]>;
   /** Each of these returns a function that stops listening. */
   onArticlesChanged(callback: () => void): () => void;
   /**
@@ -159,6 +166,11 @@ export interface Api {
    * and loading them moves nothing.
    */
   onPicturesChanged(callback: () => void): () => void;
+  /**
+   * Thumbnails arrived for cards that `picturesInView` named. It comes at most every half a second. Ask
+   * `pictures` for the cards on the screen: the others get theirs when they are in view again.
+   */
+  onInViewChanged(callback: () => void): () => void;
   /** An update became ready, or is no longer offered. */
   onUpdateChanged(callback: () => void): () => void;
   /** The user chose "Check for updates" in the menu of the system. */

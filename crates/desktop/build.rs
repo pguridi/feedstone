@@ -60,6 +60,7 @@ const COMMANDS: &[&str] = &[
     "replace_feed",
     "undo_replace",
     "pictures",
+    "pictures_in_view",
 ];
 
 fn main() {

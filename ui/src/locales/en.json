@@ -631,7 +631,7 @@
     },
     "list_pictures": {
       "title": "Pictures in lists",
-      "text": "feedstone loads them when it checks your feeds, and keeps small copies on this computer. Sites do not learn what you look at."
+      "text": "feedstone loads them when it checks your feeds, and keeps small copies on this computer. Those of older articles load when you scroll to them, so their sites can learn that you do."
     },
     "interval": {
       "title": "How often to check",

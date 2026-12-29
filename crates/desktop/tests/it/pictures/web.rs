@@ -91,6 +91,11 @@ impl Web {
         self.serve(&format!("{host}/photo.png"), "image/png", photo);
     }
 
+    /// A picture at this address.
+    pub fn photo(&self, address: &str, number: u32) {
+        self.serve(address, "image/png", drawing(120, 100, number));
+    }
+
     pub fn set_offline(&self, is_offline: bool) {
         self.state().is_offline = is_offline;
     }

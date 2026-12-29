@@ -25,7 +25,7 @@ use crate::common::{
 };
 use feedstone_core::{
     extract::metadata::Origin,
-    store::{FetchState, Store},
+    store::{FetchState, Saved, Store},
 };
 use feedstone_desktop::{Options, hide, is_shown, show};
 use jiff::{SignedDuration, Timestamp};
@@ -36,9 +36,14 @@ use web::Web;
 
 /// How many times the UI was told of new pictures.
 fn told(app: &AppHandle<MockRuntime>) -> Arc<AtomicUsize> {
+    hears(app, "pictures-changed")
+}
+
+/// How many times this event came.
+fn hears(app: &AppHandle<MockRuntime>, event: &str) -> Arc<AtomicUsize> {
     let told = Arc::new(AtomicUsize::new(0));
     let count = told.clone();
-    app.listen("pictures-changed", move |event| {
+    app.listen(event, move |event| {
         assert_eq!(event.payload(), "null", "the event says nothing");
         count.fetch_add(1, Ordering::SeqCst);
     });
@@ -532,4 +537,78 @@ fn the_switch_tells_of_pictures_and_a_hidden_window_hears_it_once() {
     show(setup.app.handle()).unwrap();
     assert_eq!(told(), 2);
     assert_eq!(setup.changes(), 0, "no list is loaded for it");
+}
+
+/// Site 0 with so many articles, the oldest first, each with a picture of its own. The newest have theirs.
+fn long_feed(web: &Web, count: u32) -> (Setup, Vec<String>) {
+    let folder = Folder::new();
+    library(&folder, web, 0..1);
+    let store = store(&folder);
+    let feed = store.feeds().unwrap()[0].id;
+    let add = |number: u32| {
+        let mut story = library::item(feed, &format!("{number}"));
+        let address = format!("site0.example/{number}.png");
+        web.photo(&address, number);
+        story.link = Some(format!("http://site0.example/{number}").parse().unwrap());
+        let picture = format!("http://{address}").parse().unwrap();
+        story.metadata.image = library::sourced(picture, Origin::Feed);
+        match store.save_item(story).unwrap() {
+            Saved::Created(id) => id.to_string(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let ids = (0..count).map(add).collect();
+    drop(store);
+    let app = without_refreshes(folder, web);
+    until("the newest have theirs", || web.hits("/icon.png") == 1);
+    until("the newest have theirs", || shown(&app, &ids).len() == 20);
+    (app, ids)
+}
+
+/// The thumbnails that these cards have.
+fn shown(app: &Setup, ids: &Vec<String>) -> Vec<String> {
+    let cards = app.call("pictures", json!({ "articleIds": ids })).unwrap();
+    files(&cards, "thumbnail")
+}
+
+#[test]
+fn an_older_article_gets_its_picture_when_the_user_scrolls_to_it() {
+    let web = Web::new();
+    let (app, ids) = long_feed(&web, 40);
+    let view = hears(app.app.handle(), "in-view-changed");
+    let see = |ids: &[String]| {
+        app.call("pictures_in_view", json!({ "articleIds": ids }))
+            .unwrap()
+    };
+    let start = Instant::now();
+    let now = see(&ids[..12]);
+    assert_eq!(now.as_array().unwrap().len(), 12);
+    assert_eq!(files(&now, "thumbnail").len(), 0);
+    until("those in view have theirs", || {
+        shown(&app, &ids).len() == 32
+    });
+    until("the UI hears of them", || view.load(Ordering::SeqCst) > 0);
+    assert!(start.elapsed() < Duration::from_secs(8), "soon");
+    assert_eq!(files(&see(&ids[..12]), "thumbnail").len(), 12, "at once");
+    assert_eq!(web.hits("/0.png"), 1);
+}
+
+/// A script in the UI may name anything.
+#[test]
+fn of_what_the_ui_says_is_in_view_only_50_cards_count() {
+    let web = Web::new();
+    let (app, ids) = long_feed(&web, 80);
+    let see = |ids: Value| app.call("pictures_in_view", json!({ "articleIds": ids }));
+    assert_eq!(see(json!(vec!["' OR 1"; 100_000])), Ok(json!([])));
+    let junk = json!(["", "../x", "01941f29-7c00-7000-8000-000000000000", ids[0]]);
+    assert_eq!(see(junk).unwrap().as_array().unwrap().len(), 1);
+    until("the one card has its own", || shown(&app, &ids).len() == 21);
+    let mut many = vec!["x".to_owned(); 48];
+    many.extend(ids[1..60].iter().cloned());
+    assert_eq!(see(json!(many)).unwrap().as_array().unwrap().len(), 2);
+    until("two more have theirs", || shown(&app, &ids).len() == 23);
+    // This one comes last, so the others would be there.
+    see(json!([ids[59]])).unwrap();
+    until("the last has its own", || web.hits("/59.png") == 1);
+    assert_eq!(web.hits("/3.png"), 0);
 }
