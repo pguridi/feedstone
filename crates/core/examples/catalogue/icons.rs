@@ -13,9 +13,10 @@ use feedstone_core::pictures::{Pictures, smaller_icon};
 use feedstone_core::pipeline::{Pace, Refresher, Which};
 use feedstone_core::settings::Settings;
 use feedstone_core::sources::Sources;
-use feedstone_core::store::Store;
+use feedstone_core::store::{IconsLeft, Store, StoreError};
 use jiff::tz::TimeZone;
 use quick_xml::escape::escape;
+use uuid::Uuid;
 
 use crate::Failure;
 
@@ -24,13 +25,17 @@ const PICTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/starter/icons.b
 /// The feeds that show a letter whatever their site has, each with the reason.
 const LETTERS: &str = include_str!("../../src/starter/letters.txt");
 
+/// After so many runs in a row that brought nothing, there is probably no network.
+const IDLE: usize = 3;
+
 /// The icons by the ID of their feed.
 type Icons = BTreeMap<&'static str, Vec<u8>>;
 
 /// What was found for the feeds that were asked.
-#[derive(Default)]
 struct Loaded {
     icons: Icons,
+    /// An error when some were not asked. What was found counts all the same.
+    end: Result<(), Failure>,
     /// Those that name another site than the catalogue does, so that somebody looks at their icon.
     elsewhere: BTreeMap<&'static str, String>,
 }
@@ -53,7 +58,7 @@ pub async fn load(folder: &Path, only_missing: bool) -> Result<(), Failure> {
         "{found} of {all} feeds gave an icon. Look at all of them: {}",
         page.display()
     );
-    Ok(())
+    loaded.end
 }
 
 /// Takes out the icons of the feeds that are to show a letter, and of those that left the catalogue. It asks nobody.
@@ -75,6 +80,24 @@ fn write_files(icons: &Icons) -> Result<(), Failure> {
         pictures.len()
     );
     Ok(())
+}
+
+/// Tells which feeds have no answer, and fails when some were not asked.
+fn end_of(left: &IconsLeft, name: impl Fn(&Uuid) -> String) -> Result<(), Failure> {
+    let names = |feeds: &[Uuid]| feeds.iter().map(&name).collect::<Vec<_>>().join(" ");
+    let IconsLeft {
+        unasked,
+        unanswered,
+    } = left;
+    if !unanswered.is_empty() {
+        let names = names(unanswered);
+        println!("{} feeds gave no answer: {names}", unanswered.len());
+    }
+    if unasked.is_empty() {
+        return Ok(());
+    }
+    let (count, names) = (unasked.len(), names(unasked));
+    Err(format!("It stopped early: {count} feeds were not asked. Run it again with the same folder. They are {names}").into())
 }
 
 fn letters() -> BTreeSet<&'static str> {
@@ -119,9 +142,17 @@ async fn ask(folder: &Path, asked: &[&'static CatalogueFeed]) -> Result<Loaded, 
     let day = |now: jiff::Timestamp| TimeZone::UTC.to_datetime(now).date();
     refresher.refresh(Which::Due, day, || {}).await?;
     let pictures = Pictures::new(folder.join("pictures"), store.clone(), fetcher, pace);
-    pictures.work(|| {}).await?;
+    let left = until_all_are_asked(
+        || pictures.work(|| {}),
+        || store.icons_left(jiff::Timestamp::now()),
+    );
+    let left = left.await?;
 
-    let mut loaded = Loaded::default();
+    let mut loaded = Loaded {
+        icons: Icons::new(),
+        end: end_of(&left, |feed| followed[feed].id.clone()),
+        elsewhere: BTreeMap::new(),
+    };
     for info in store.feed_infos()? {
         let Some(feed) = followed.get(&info.feed.id) else {
             continue;
@@ -137,6 +168,28 @@ async fn ask(folder: &Path, asked: &[&'static CatalogueFeed]) -> Result<Loaded, 
         }
     }
     Ok(loaded)
+}
+
+/// Runs `work` again while feeds wait that nobody was asked for, because a run ends early when many sites are silent.
+/// The next one asks those last. Gives up when `IDLE` runs in a row brought nothing.
+async fn until_all_are_asked<W: Future<Output = Result<(), StoreError>>>(
+    mut work: impl FnMut() -> W,
+    left: impl Fn() -> Result<IconsLeft, StoreError>,
+) -> Result<IconsLeft, StoreError> {
+    let mut before = left()?;
+    let mut idle = 0;
+    while !before.unasked.is_empty() && idle < IDLE {
+        work().await?;
+        let now = left()?;
+        let count = |left: &IconsLeft| left.unasked.len() + left.unanswered.len();
+        idle = if count(&now) < count(&before) {
+            0
+        } else {
+            idle + 1
+        };
+        before = now;
+    }
+    Ok(before)
 }
 
 /// Writes a page with each icon in both themes, as large as in the app and larger, and what to look at first.
@@ -202,6 +255,8 @@ fn page_of(icons: &Icons, elsewhere: &BTreeMap<&str, String>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
 
     #[test]
@@ -219,6 +274,62 @@ mod tests {
             merged,
             icons(&[("lwn", "new"), ("nasa", "old"), ("xataka", "new")])
         );
+    }
+
+    /// Runs over 20 feeds, of which this many are done after each run, and the rest of `asked` gave no answer.
+    async fn run(runs: &[(usize, usize)]) -> (usize, IconsLeft) {
+        let count = Cell::new(0);
+        let left = until_all_are_asked(
+            || {
+                count.set(count.get() + 1);
+                async { Ok(()) }
+            },
+            || {
+                let (asked, done) = match count.get() {
+                    0 => (0, 0),
+                    run => runs[runs.len().min(run) - 1],
+                };
+                let feeds = |from, to| (from..to).map(Uuid::from_u128).collect();
+                Ok(IconsLeft {
+                    unasked: feeds(asked as u128, 20),
+                    unanswered: feeds(done as u128, asked as u128),
+                })
+            },
+        );
+        let left = left.await.unwrap();
+        (count.get(), left)
+    }
+
+    #[tokio::test]
+    async fn silent_sites_at_the_start_do_not_end_the_whole_run() {
+        // Six were silent, and all others are asked in the second run.
+        let (runs, left) = run(&[(6, 0), (20, 18)]).await;
+        assert_eq!(runs, 2);
+        assert_eq!((left.unasked.len(), left.unanswered.len()), (0, 2));
+        // A run that brings nothing is not the end yet.
+        let (runs, left) = run(&[(6, 0), (12, 0), (20, 14)]).await;
+        assert_eq!((runs, left.unasked.len()), (3, 0));
+        // Those that did not answer are not asked for ever.
+        assert_eq!(run(&[(20, 10)]).await.0, 1);
+    }
+
+    #[tokio::test]
+    async fn without_a_network_it_gives_up_and_says_so() {
+        let (runs, left) = run(&[(6, 0)]).await;
+        assert_eq!((runs, left.unasked.len()), (IDLE, 14));
+        let end = end_of(&left, |feed| feed.as_u128().to_string());
+        let error = end.unwrap_err().to_string();
+        assert!(error.contains("14 feeds were not asked"), "{error}");
+        assert!(error.contains(" 19"), "it names them: {error}");
+    }
+
+    #[test]
+    fn a_site_that_gives_no_answer_is_no_error() {
+        let left = IconsLeft {
+            unasked: vec![],
+            unanswered: vec![Uuid::from_u128(7)],
+        };
+        assert!(end_of(&left, |feed| feed.as_u128().to_string()).is_ok());
     }
 
     #[test]

@@ -59,3 +59,18 @@ test("a feed that cannot be removed is not asked for again and again", async () 
   await act(async () => void (await result.current.unfollow("tide_tables")));
   expect(removeFeed).toHaveBeenCalledTimes(1);
 });
+
+test("the icon that ships goes away when the address of a followed feed has a new owner", async () => {
+  const base = createSampleApi(undefined, { isSilent: true });
+  let hasNewOwner = false;
+  const catalogue = async () => {
+    const all = await base.catalogue();
+    return { ...all, feeds: all.feeds.map((feed) => (feed.id === "query_plan" && hasNewOwner ? { ...feed, icon: null } : feed)) };
+  };
+  const result = await open({ ...base, catalogue });
+  const icon = () => result.current.catalogue!.feeds.find(({ id }) => id === "query_plan")!.icon;
+  expect(icon()).not.toBeNull();
+  hasNewOwner = true;
+  await act(() => result.current.load());
+  expect(icon()).toBeNull();
+});

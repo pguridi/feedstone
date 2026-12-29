@@ -392,7 +392,8 @@ pub struct CatalogueFeed {
     pub first_run: bool,
     /// The ID of the feed when the user follows it.
     pub followed: Option<String>,
-    /// The name of the icon that ships with the app. A followed feed may have another one in `FeedInfo`.
+    /// The name of the icon that ships with the app. A followed feed may have another one in `FeedInfo`. `null`
+    /// also when the address of a followed feed has a new owner.
     pub icon: Option<&'static str>,
 }
 

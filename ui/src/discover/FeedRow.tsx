@@ -19,10 +19,10 @@ export type RowActions = {
 };
 
 /** One feed of the catalogue. `because` says why it is suggested. */
-export const FeedRow = memo(function FeedRow({ feed, icon, because, actions }: {
+export const FeedRow = memo(function FeedRow({ feed, loaded, because, actions }: {
   feed: CatalogueFeed;
-  /** The one that was loaded because the feed is followed, or else the one that ships with the app. */
-  icon: string | null;
+  /** The icon that was loaded because the feed is followed. It comes before the one that ships with the app. */
+  loaded: string | null;
   because?: string;
   actions: RowActions;
 }) {
@@ -58,7 +58,7 @@ export const FeedRow = memo(function FeedRow({ feed, icon, because, actions }: {
       tabIndex={-1}
       className={cn("-mx-3 flex items-start gap-3 rounded-[7px] px-3 py-2.5 hover:bg-foreground/4", hasLook && "bg-foreground/4")}
     >
-      <SiteIcon file={icon} name={title} size={20} />
+      <SiteIcon file={loaded} spare={feed.icon} name={title} size={20} />
       <div
         className="min-w-0 flex-1"
         onFocus={() => {

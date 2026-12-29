@@ -643,3 +643,16 @@ test("a feed has its icon, and its letter without one or when it is missing, in 
   // So nothing moves when the picture arrives.
   for (const name of ["With", "Without", "Lost"]) expect(place(name)).toHaveClass("size-5", "shrink-0");
 });
+
+test("a loaded icon whose file is gone gives way to the one that ships, and then to the letter", async () => {
+  const base = createSampleApi();
+  const loaded = "e".repeat(64);
+  await showAll({ feeds: async () => (await base.feeds()).map((feed) => (feed.id === "query" ? { ...feed, icon: loaded } : feed)) }, base);
+  const icon = () => row("Query Plan").querySelector<HTMLElement>("[data-icon]")!;
+  await waitFor(() => expect(icon()).toHaveAttribute("src", smallAddress(loaded)));
+  fireEvent.error(icon());
+  expect(icon()).toHaveAttribute("src", smallAddress(sampleCatalogue.find(({ id }) => id === "query_plan")!.icon!));
+  expect(row("Query Plan").querySelectorAll("[data-icon]")).toHaveLength(1);
+  fireEvent.error(icon());
+  expect(icon()).toHaveAttribute("data-letter", "Q");
+});

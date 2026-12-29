@@ -51,7 +51,7 @@ pub use feeds::{Failing, Feed, FeedError, FeedInfo, FeedOptions, FetchState, Sto
 pub(crate) use feeds::{own_title, shown_site};
 pub use folders::{Added, NewFeed, Node, Outline, RemovedFolder};
 pub use lists::ListId;
-pub use pictures::CardPictures;
+pub use pictures::{CardPictures, IconsLeft};
 pub use replace::Replaced;
 pub(crate) use stopped::MONTH;
 pub use stopped::{Sign, Traits};

@@ -41,7 +41,7 @@ Discover shows the icon of each feed. They ship with the app, so browsing asks n
 cargo run -p feedstone-core --example catalogue -- icons NEW_FOLDER
 ```
 
-It follows all feeds in a library of its own in that folder, and lets the app load their icons as for any followed feed, with the same finder, fetcher, limits and pauses. So the rules for hosts that many share are those of the app too. It takes some minutes. Where it finds nothing, the feed keeps the icon that it has. With `--missing` behind the folder it asks only the feeds without one, for example after adding some.
+It follows all feeds in a library of its own in that folder, and lets the app load their icons as for any followed feed, with the same finder, fetcher, limits and pauses. So the rules for hosts that many share are those of the app too. It takes some minutes. When many sites are silent, it goes on with the others. If some were not asked in the end, it says which, and ends with an error: run it again with the same folder. Where it finds nothing, the feed keeps the icon that it has. With `--missing` behind the folder it asks only the feeds without one, for example after adding some.
 
 **Then look at all of them.** `icons.html` in the folder shows each one in both themes. It marks those that several sites have, which are often the logo of a service, and those whose feed names another site than the catalogue does. An icon that is wrong, empty, illegible or offensive becomes a letter: add a line with the ID of the feed and the reason to `crates/core/src/starter/letters.txt`, and run the tool with `icons` alone. That takes the icon out and asks nobody. Later runs leave that feed out too. The same is needed after a feed left the catalogue.
 

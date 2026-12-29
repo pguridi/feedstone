@@ -1,5 +1,6 @@
 //! What the library knows about the feeds of the catalogue.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use crate::common::{TestStore, catalogue_feed, url};
@@ -284,4 +285,18 @@ fn a_large_library_is_marked_quickly() {
     assert_eq!(marks.len(), feeds().len());
     // With each feed compared with each of the catalogue it was far more.
     assert!(took < Duration::from_secs(2), "{took:?}");
+}
+
+#[test]
+fn a_followed_feed_with_a_new_owner_is_known() {
+    let t = TestStore::new();
+    let feed = t.follow_link(lwn().url.as_str());
+    let other = t.follow_link("https://other.example/feed");
+    assert_eq!(t.store.with_new_owner().unwrap(), HashSet::new());
+    t.get_new_owner(feed);
+    assert_eq!(t.mark(lwn()), Some(Mark::Followed(feed)));
+    assert_eq!(t.store.with_new_owner().unwrap(), HashSet::from([feed]));
+    t.get_new_owner(other);
+    t.store.remove_feed(other).unwrap();
+    assert_eq!(t.store.with_new_owner().unwrap(), HashSet::from([feed]));
 }

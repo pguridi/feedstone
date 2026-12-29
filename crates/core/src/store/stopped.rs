@@ -1,5 +1,7 @@
 //! Counts the days on which a feed failed.
 
+use std::collections::HashSet;
+
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use url::Url;
@@ -12,7 +14,7 @@ use super::feeds::{
     shown_site,
 };
 use super::pictures::forget_icon;
-use super::{Id, Store, StoreError, Time, normalize_link};
+use super::{Id, Store, StoreError, Time, collect_readable, normalize_link};
 use crate::extract::metadata::{is_home, without_login};
 
 /// How often a stopped feed is asked, and for how long a feed fails before it stops.
@@ -162,6 +164,17 @@ impl Store {
         note_new_owner(&tx, feed, site)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// The followed feeds that seem to be another one than the user followed: see `has_new_owner`.
+    pub fn with_new_owner(&self) -> Result<HashSet<Uuid>, StoreError> {
+        let conn = self.conn();
+        let mut feeds = conn.prepare_cached(
+            "SELECT feed.id FROM feed JOIN subscription ON subscription.feed_id = feed.id
+             WHERE deleted_at IS NULL AND new_owner_at IS NOT NULL",
+        )?;
+        let feeds = feeds.query_map([], |row| Ok(row.get::<_, Id>(0)?.0))?;
+        Ok(collect_readable(feeds)?.0.into_iter().collect())
     }
 
     /// Tells which addresses are at home, as in `FeedInfo`.

@@ -195,7 +195,7 @@ export function DiscoverScreen({ place, startLanguages, tree, commands, onStored
             >
               {found.slice(0, view.count).map(({ feed }) => (
                 <FeedRow
-                  key={feed.id} feed={feed} icon={loaded.get(feed.followed ?? "") ?? feed.icon}
+                  key={feed.id} feed={feed} loaded={loaded.get(feed.followed ?? "") ?? null}
                   because={isForYou ? because(feed.id) : undefined} actions={actions}
                 />
               ))}

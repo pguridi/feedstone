@@ -28,6 +28,7 @@ fn week_of(now: Timestamp) -> i64 {
 impl Backend {
     pub fn catalogue(&self) -> Result<Catalogue, ErrorCode> {
         let marks = self.store.catalogue_marks()?;
+        let with_new_owner = self.store.with_new_owner()?;
         let reading = reading(self.store.settings()?);
         let topics = topics().iter().map(|topic| CatalogueTopic {
             id: &topic.id,
@@ -38,23 +39,28 @@ impl Backend {
             .iter()
             .map(|feed| (feed, marks.get(&*feed.id)))
             .filter(|(_, mark)| !matches!(mark, Some(Mark::Hidden)));
-        let feeds = shown.map(|(feed, mark)| CatalogueFeed {
-            id: &feed.id,
-            title: &feed.title,
-            host: feed.site.host_str().unwrap_or_default(),
-            description: &feed.description,
-            topics: &feed.topics,
-            language: feed.language,
-            country: feed.country.as_deref(),
-            kind: feed.kind,
-            rhythm: feed.rhythm,
-            text: feed.text,
-            first_run: feed.first_run,
-            followed: match mark {
-                Some(Mark::Followed(id)) => Some(id.to_string()),
+        let feeds = shown.map(|(feed, mark)| {
+            let followed = match mark {
+                Some(Mark::Followed(id)) => Some(id),
                 _ => None,
-            },
-            icon: icons::name_for(&feed.id),
+            };
+            // The one that ships is that of the old owner.
+            let is_another = followed.is_some_and(|id| with_new_owner.contains(id));
+            CatalogueFeed {
+                id: &feed.id,
+                title: &feed.title,
+                host: feed.site.host_str().unwrap_or_default(),
+                description: &feed.description,
+                topics: &feed.topics,
+                language: feed.language,
+                country: feed.country.as_deref(),
+                kind: feed.kind,
+                rhythm: feed.rhythm,
+                text: feed.text,
+                first_run: feed.first_run,
+                followed: followed.map(ToString::to_string),
+                icon: icons::name_for(&feed.id).filter(|_| !is_another),
+            }
         });
         Ok(Catalogue {
             topics: topics.collect(),
