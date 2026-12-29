@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::mem::take;
 use std::ops::Range;
-use std::ptr;
+use std::slice::from_ref;
 
 use unicode_segmentation::UnicodeSegmentation;
 use url::Url;
@@ -70,19 +70,22 @@ pub enum Comparison {
 pub struct Line {
     pub kind: LineKind,
     pub pieces: Vec<Piece>,
-    /// What else changed in a line whose words are the same.
+    /// What else changed in the line.
     pub other: Option<OtherChange>,
 }
 
 /// A change that the words do not show. When there are several, the last one of these counts.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum OtherChange {
-    /// A row of code begins further left or right.
+    /// A row of code begins further left or right. Only when its words are the same.
     Indent,
-    /// Something became superscript or subscript, or no longer is: 10² and 102.
+    /// Something became superscript or subscript, or no longer is: 10² and 102. Only when the words of the
+    /// line are the same.
     Script,
-    /// A link leads to another site. Another page of the same site is no change, because many addresses
-    /// only count who comes.
+    /// A link leads to another site or mail address, also when other words of the line changed. All words of
+    /// the link before or after the change have to be among those that stayed: otherwise it can be another
+    /// link, and one sees that. Not for a link that was only added or removed, and not for another page of
+    /// the same site, because many addresses only count who comes.
     LinkSite,
 }
 
@@ -118,6 +121,9 @@ pub fn compare(old: Words, new: Words) -> Comparison {
 }
 
 fn compare_within(old: Words, new: Words, steps: &mut Steps) -> Comparison {
+    if [old, new].into_iter().any(has_too_many_signs) {
+        return Comparison::TooDifferent;
+    }
     let (old, new) = (shown_lines(old), shown_lines(new));
     if old.len().max(new.len()) > MAX_PIECES {
         return Comparison::TooDifferent;
@@ -222,29 +228,23 @@ fn shown_lines(words: Words) -> Vec<Shown> {
     lines.take(MAX_PIECES + 1).collect()
 }
 
+/// The most signs of a text that are written as text, because each becomes eight characters.
+const MAX_WRITTEN: usize = 10_000;
+
 /// Leaves out what shows nothing or sets a direction. What [`is_new_version`] counts although nobody sees
 /// it is written as text: control characters, and in code each such sign. Only code keeps its spaces.
-/// Outside code, the parts of a text weigh as much as the whole: see [`Shown::runs`].
+/// Outside code, the parts of a text weigh as much as the whole: see [`Look`].
 fn clean(text: &str, is_code: bool) -> String {
     let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        // Emoji and Persian need joiners.
-        let is_unseen = |out: &str| {
-            is_hidden(c)
-                || is_joiner(c)
-                    && out
-                        .chars()
-                        .next_back()
-                        .is_none_or(|before| before.is_ascii())
-        };
-        if c == '\t' && is_code {
+    for (c, is_written) in signs(text, is_code) {
+        if is_written {
+            out.push_str(&format!("<U+{:04X}>", u32::from(c)));
+        } else if c == '\t' && is_code {
             out.push_str("    ");
         } else if c.is_whitespace() {
             if is_code || !(out.is_empty() || out.ends_with(' ')) {
                 out.push(' ');
             }
-        } else if c.is_control() || is_code && is_unseen(&out) {
-            out.push_str(&format!("<U+{:04X}>", u32::from(c)));
         } else if !is_hidden(c) {
             out.push(c);
         }
@@ -254,22 +254,31 @@ fn clean(text: &str, is_code: bool) -> String {
     out
 }
 
-impl<'a> Shown<'a> {
-    /// The parts of the line. Lines with the same words weigh the same, so this tells which parts of two
-    /// lines have the same words.
-    fn runs(&self) -> Vec<Run<'a>> {
-        let mut runs = vec![];
-        push_runs(self.inlines, None, Script::Normal, &mut runs);
-        if self.inlines.is_empty() {
-            runs.push(Run {
-                weight: weight(&self.text),
-                link: None,
-                script: Script::Normal,
-            });
-        }
-        runs
-    }
+/// The characters of a text, each with whether it is written as text.
+fn signs(text: &str, is_code: bool) -> impl Iterator<Item = (char, bool)> {
+    let mut before = None;
+    text.chars().map(move |c| {
+        // Emoji and Persian need joiners behind their letters.
+        let is_no_letter =
+            |c: char| c.is_ascii() || c.is_whitespace() || c.is_control() || shows_nothing(c);
+        let is_unseen = is_hidden(c) || is_joiner(c) && before.is_none_or(is_no_letter);
+        before = Some(c);
+        let is_written = c.is_control() && !c.is_whitespace() || is_code && is_unseen;
+        (c, is_written)
+    })
+}
 
+fn has_too_many_signs(words: Words) -> bool {
+    let mut count = 0;
+    lines(words).into_iter().any(|line| {
+        let (text, is_code) = line.plain();
+        let written = signs(&text, is_code).filter(|(_, is_written)| *is_written);
+        count += written.take(MAX_WRITTEN + 1).count();
+        count > MAX_WRITTEN
+    })
+}
+
+impl<'a> Shown<'a> {
     /// Only code has one.
     fn indent(&self) -> usize {
         self.text.len() - self.text.trim_start().len()
@@ -286,88 +295,156 @@ impl<'a> Shown<'a> {
 }
 
 /// A part of a line with one look.
-struct Run<'a> {
+#[derive(Clone, Copy, Default)]
+struct Run {
     weight: u64,
-    link: Option<&'a Url>,
+    /// Its place in the links of the look.
+    link: Option<usize>,
     script: Script,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 enum Script {
+    #[default]
     Normal,
     Above,
     Below,
 }
 
-fn push_runs<'a>(
-    text: &'a [Inline],
-    link: Option<&'a Url>,
-    script: Script,
-    runs: &mut Vec<Run<'a>>,
-) {
-    for inline in text {
-        match inline {
-            Inline::Text(text) | Inline::Code(text) => {
-                let weight = weight(&clean(text, false));
-                if weight > 0 {
-                    runs.push(Run {
-                        weight,
-                        link,
-                        script,
+struct Link<'a> {
+    url: &'a Url,
+    /// Whether some of its words were removed or added.
+    is_changed: bool,
+}
+
+/// How lines look, to walk along them. The same words weigh the same in both texts, so that tells which parts
+/// belong together.
+#[derive(Default)]
+struct Look<'a> {
+    runs: Vec<Run>,
+    links: Vec<Link<'a>>,
+    /// The run that is next.
+    at: usize,
+}
+
+impl<'a> Look<'a> {
+    fn of(lines: &[Shown<'a>]) -> Self {
+        let mut look = Self::default();
+        for line in lines {
+            look.push(line.inlines, Run::default());
+            if line.inlines.is_empty() {
+                let weight = weight(&line.text);
+                look.runs.push(Run {
+                    weight,
+                    ..Run::default()
+                });
+            }
+        }
+        look
+    }
+
+    /// Adds the runs of a text that looks like `run`.
+    fn push(&mut self, text: &'a [Inline], run: Run) {
+        let with = |script| Run { script, ..run };
+        for inline in text {
+            match inline {
+                Inline::Text(text) | Inline::Code(text) => {
+                    let weight = weight(&clean(text, false));
+                    if weight > 0 {
+                        self.runs.push(Run { weight, ..run });
+                    }
+                }
+                Inline::LineBreak => {}
+                Inline::Strong(text) | Inline::Emphasis(text) => self.push(text, run),
+                Inline::Sup(text) => self.push(text, with(Script::Above)),
+                Inline::Sub(text) => self.push(text, with(Script::Below)),
+                Inline::Link { url, text } => {
+                    let link = Some(self.links.len());
+                    self.links.push(Link {
+                        url,
+                        is_changed: false,
                     });
+                    self.push(text, Run { link, ..run });
                 }
             }
-            Inline::LineBreak => {}
-            Inline::Strong(text) | Inline::Emphasis(text) => push_runs(text, link, script, runs),
-            Inline::Sup(text) => push_runs(text, link, Script::Above, runs),
-            Inline::Sub(text) => push_runs(text, link, Script::Below, runs),
-            Inline::Link { url, text } => push_runs(text, Some(url), script, runs),
+        }
+    }
+
+    /// The weight of the run that is next, and 0 at the end.
+    fn next_weight(&self) -> u64 {
+        self.runs.get(self.at).map_or(0, |run| run.weight)
+    }
+
+    /// Goes on by a part of the run that is next.
+    fn take(&mut self, weight: u64) -> Run {
+        let run = &mut self.runs[self.at];
+        run.weight -= weight;
+        self.at += usize::from(run.weight == 0);
+        *run
+    }
+
+    /// The same, for words that were removed or added.
+    fn take_changed(&mut self, weight: u64) {
+        if let Some(link) = self.take(weight).link {
+            self.links[link].is_changed = true;
         }
     }
 }
 
-/// Says in each of the lines what else changed. They were made from `new`, whose words together are those of
-/// `old`.
+/// Says in each of the lines what else changed. They were made from all of `old` and `new`, and each has the
+/// words of one line of `new`.
 fn set_other_changes(lines: &mut [Line], old: &[Shown], new: &[Shown]) {
-    let mut before = old.iter().flat_map(Shown::runs).peekable();
-    // Many runs can be in one link, whose host can be as long as a page.
-    let mut last: Option<(*const Url, *const Url, bool)> = None;
-    let mut is_same_site = |old: &Url, new: &Url| match last {
-        Some((known_old, known_new, is_same))
-            if ptr::eq(known_old, old) && ptr::eq(known_new, new) =>
-        {
-            is_same
-        }
-        _ => {
-            let is_same = same_site(old, new);
-            last = Some((ptr::from_ref(old), ptr::from_ref(new), is_same));
-            is_same
-        }
-    };
-    for (at, (line, new)) in lines.iter_mut().zip(new).enumerate() {
-        let is_moved = old.get(at).is_some_and(|old| old.indent() != new.indent());
-        line.other = is_moved.then_some(OtherChange::Indent);
-        for mut run in new.runs() {
-            while run.weight > 0
-                && let Some(old) = before.peek_mut()
-            {
-                if run.script != old.script {
-                    line.other = line.other.max(Some(OtherChange::Script));
+    let (mut old_look, mut new_look) = (Look::of(old), Look::of(new));
+    // Links that have words in common, and the line of the new one.
+    let mut links = vec![];
+    for (at, line) in lines.iter_mut().enumerate() {
+        let is_moved = |(old, new): (&Shown, &Shown)| old.indent() != new.indent();
+        let is_moved = old.get(at).zip(new.get(at)).is_some_and(is_moved);
+        let mut other = is_moved.then_some(OtherChange::Indent);
+        for piece in &line.pieces {
+            let mut left = weight(&piece.text);
+            while left > 0 {
+                let part = left.min(match piece.how {
+                    How::Same => old_look.next_weight().min(new_look.next_weight()),
+                    How::Removed => old_look.next_weight(),
+                    How::Added => new_look.next_weight(),
+                });
+                debug_assert!(part > 0, "pieces weigh more than their lines");
+                if part == 0 {
+                    break;
                 }
-                if let Some((old, new)) = old.link.zip(run.link)
-                    && !is_same_site(old, new)
-                {
-                    line.other = Some(OtherChange::LinkSite);
-                }
-                let both = run.weight.min(old.weight);
-                run.weight -= both;
-                old.weight -= both;
-                if old.weight == 0 {
-                    before.next();
+                left -= part;
+                match piece.how {
+                    How::Removed => old_look.take_changed(part),
+                    How::Added => new_look.take_changed(part),
+                    How::Same => {
+                        let (old, new) = (old_look.take(part), new_look.take(part));
+                        if old.script != new.script {
+                            other = Some(OtherChange::Script);
+                        }
+                        links.extend(old.link.zip(new.link).map(|link| (link, at)));
+                    }
                 }
             }
         }
+        line.other = other.filter(|_| !has_changed_words(from_ref(line)));
     }
+    debug_assert!(old_look.next_weight() == 0 && new_look.next_weight() == 0);
+    // Many runs can be in one link, whose host can be as long as a page.
+    links.dedup();
+    // Only now, because the words of a link can go on in the next line.
+    for ((old, new), at) in links {
+        let (old, new) = (&old_look.links[old], &new_look.links[new]);
+        if !(old.is_changed && new.is_changed) && leads_elsewhere(old.url, new.url) {
+            lines[at].other = Some(OtherChange::LinkSite);
+        }
+    }
+}
+
+fn leads_elsewhere(old: &Url, new: &Url) -> bool {
+    // Mail addresses have no site.
+    let is_mail = old.scheme() == "mailto";
+    !same_site(old, new) || is_mail && !old.path().eq_ignore_ascii_case(new.path())
 }
 
 fn whole(lines: &[Shown], how: How) -> impl Iterator<Item = Line> {
@@ -554,9 +631,7 @@ fn pairs<'a>(
             other: None,
         });
         let mut lines: Vec<_> = lines.collect();
-        if !has_changed_words(&lines) {
-            set_other_changes(&mut lines, &old[old_lines.clone()], &new[new_lines.clone()]);
-        }
+        set_other_changes(&mut lines, &old[old_lines.clone()], &new[new_lines.clone()]);
         Some(Pair {
             old: old_lines,
             new: new_lines,
@@ -1119,10 +1194,11 @@ fn push_lines<'a>(blocks: &'a [Block], kind: LineKind, lines: &mut Vec<Source<'a
 impl<'a> Source<'a> {
     /// As it is shown in a comparison. `None` without anything to see.
     fn shown(self) -> Option<Shown<'a>> {
-        let (text, inlines) = match self.text {
-            Text::Title(title) => (clean(title, false), &[][..]),
-            Text::Inlines(text) => (clean(&readable(text), false), text),
-            Text::Code(row) => (clean(row, true), &[][..]),
+        let (text, is_code) = self.plain();
+        let text = clean(&text, is_code);
+        let inlines = match self.text {
+            Text::Inlines(text) => text,
+            Text::Title(_) | Text::Code(_) => &[],
         };
         let kind = self.kind;
         text.contains(|c| !is_space(c)).then_some(Shown {
@@ -1130,6 +1206,15 @@ impl<'a> Source<'a> {
             text,
             inlines,
         })
+    }
+
+    /// Its text as it came, and whether it is code.
+    fn plain(&self) -> (Cow<'a, str>, bool) {
+        match self.text {
+            Text::Title(title) => (title.into(), false),
+            Text::Inlines(text) => (readable(text).into(), false),
+            Text::Code(row) => (row.into(), true),
+        }
     }
 
     /// Its words as they are compared, with a space between them. `None` without any.
@@ -2533,14 +2618,7 @@ mod tests {
 
     #[test]
     fn a_link_to_another_site_is_told() {
-        let words = |to: &str, words: &str| {
-            vec![
-                Inline::Text("Pay ".into()),
-                link(to, words),
-                Inline::Text(".".into()),
-            ]
-        };
-        let pay = |to: &str, link: &str| [styled(words(to, link))];
+        let pay = |to: &str, words: &str| [linked(&format!("Pay [{words}]({to})."))];
         let old = pay("https://bank.example/pay?from=1", "at the bank");
         let evil = pay("https://evil.example/pay?from=1", "at the bank");
         check_read(&old, &evil, &["Pay at the bank. (LinkSite)"]);
@@ -2566,9 +2644,9 @@ mod tests {
         // Also in a paragraph that was split.
         let mut split = vec![paragraph("The bank is open.")];
         split.extend(evil);
-        let mut whole = text("The bank is open. ");
-        whole.extend(words("https://bank.example/", "at the bank"));
-        let whole = [styled(whole)];
+        let whole = [linked(
+            "The bank is open. Pay [at the bank](https://bank.example/).",
+        )];
         check_read(
             &whole,
             &split,
@@ -2668,6 +2746,285 @@ mod tests {
         }
     }
 
+    /// A paragraph of text and links: `[words](address)`.
+    fn linked(text: &str) -> Block {
+        let mut words = vec![];
+        let mut rest = text;
+        while let Some((before, link_on)) = rest.split_once('[') {
+            let (inside, on) = link_on.split_once("](").unwrap();
+            let (to, after) = on.split_once(')').unwrap();
+            words.extend([Inline::Text(before.into()), link(to, inside)]);
+            rest = after;
+        }
+        words.push(Inline::Text(rest.into()));
+        styled(words)
+    }
+
+    /// Any small change of words could hide it otherwise.
+    #[test]
+    fn a_link_to_another_site_is_told_beside_changed_words() {
+        let bank = "https://bank.example/";
+        let evil = "https://evil.example/";
+        for (old, new, expected) in [
+            // The words of the link stayed.
+            (
+                format!("Pay 5 euros [here]({bank}) today."),
+                format!("Pay 6 euros [here]({evil}) today."),
+                "Pay[- 5-]{+ 6+} euros here today. (LinkSite)",
+            ),
+            // Those of the old one, and those of the new one.
+            (
+                format!("Pay the five euros [here]({bank})."),
+                format!("Pay the five euros [here now]({evil})."),
+                "Pay the five euros here{+ now+}. (LinkSite)",
+            ),
+            (
+                format!("Pay the five euros [here now]({bank})."),
+                format!("Pay the five euros [here]({evil})."),
+                "Pay the five euros here[- now-]. (LinkSite)",
+            ),
+            // Another link with a word or two of the old one, which one can see.
+            (
+                format!("We read all of [the first report]({bank}) of the town."),
+                format!("We read all of [the second report]({evil}) of the town."),
+                "We read all of the[- first-]{+ second+} report of the town.",
+            ),
+            // The same site, a link that is new, and one that is gone.
+            (
+                format!("Pay 5 euros [here]({bank}a) today."),
+                format!("Pay 6 euros [here]({bank}b) today."),
+                "Pay[- 5-]{+ 6+} euros here today.",
+            ),
+            (
+                "Pay 5 euros here today.".into(),
+                format!("Pay 6 euros [here]({evil}) today."),
+                "Pay[- 5-]{+ 6+} euros here today.",
+            ),
+            (
+                format!("Pay 5 euros [here]({bank}) today."),
+                "Pay 6 euros here today.".into(),
+                "Pay[- 5-]{+ 6+} euros here today.",
+            ),
+        ] {
+            check_read(&[linked(&old)], &[linked(&new)], &[expected]);
+        }
+    }
+
+    /// Only the line with the link says it, also when one link became two.
+    #[test]
+    fn each_link_is_compared_with_the_one_before_it() {
+        check_read(
+            &[linked(
+                "Read [this and that](https://a.example/) today. The mayor of the town pays 5 euros.",
+            )],
+            &[
+                linked("Read [this](https://a.example/) [and that](https://b.example/) today."),
+                linked("The mayor of the town pays 6 euros."),
+            ],
+            &[
+                "Read this and that today. (LinkSite)",
+                "The mayor of the town pays[- 5-]{+ 6+} euros.",
+            ],
+        );
+        check_read(
+            &[linked(
+                "Read [this](https://a.example/) [and that](https://b.example/) today.",
+            )],
+            &[linked("Read [this and that](https://a.example/) today.")],
+            &["Read this and that today. (LinkSite)"],
+        );
+    }
+
+    #[test]
+    fn another_mail_address_is_told() {
+        let write = |to: &str| [linked(&format!("Write to [the editor]({to})."))];
+        let old = write("mailto:editor@town.example?subject=1");
+        for (to, expected) in [
+            ("mailto:Editor@town.example", "Write to the editor."),
+            (
+                "mailto:other@town.example",
+                "Write to the editor. (LinkSite)",
+            ),
+            ("https://town.example/", "Write to the editor. (LinkSite)"),
+        ] {
+            check_read(&old, &write(to), &[expected]);
+        }
+    }
+
+    /// The other two are only told when the words are the same, and the link is the most important.
+    #[test]
+    fn what_else_changed_has_an_order() {
+        let power = |number: &str, style: fn(Vec<Inline>) -> Inline, to: &str| {
+            [styled(vec![
+                Inline::Text(format!("All of the {number} rooms have 10")),
+                style(text("2")),
+                Inline::Text(" metres, ".into()),
+                link(to, "they say"),
+            ])]
+        };
+        let (here, there) = ("https://a.example/", "https://b.example/");
+        let old = power("5", Inline::Sup, here);
+        for (new, expected) in [
+            (
+                power("5", Inline::Strong, here),
+                "All of the 5 rooms have 102 metres, they say (Script)",
+            ),
+            (
+                power("5", Inline::Strong, there),
+                "All of the 5 rooms have 102 metres, they say (LinkSite)",
+            ),
+            (
+                power("6", Inline::Strong, here),
+                "All of the[- 5-]{+ 6+} rooms have 102 metres, they say",
+            ),
+            (
+                power("6", Inline::Strong, there),
+                "All of the[- 5-]{+ 6+} rooms have 102 metres, they say (LinkSite)",
+            ),
+        ] {
+            check_read(&old, &new, &[expected]);
+        }
+        check_read(
+            &[code("    let limit = 10;")],
+            &[code("let limit = 20;")],
+            &["` let limit =[- 10-]{+ 20+};"],
+        );
+    }
+
+    /// To find the links, the parts of a text have to weigh as much as the whole, whatever they are.
+    #[test]
+    fn random_links_are_found() {
+        let signs = [
+            "harbour", "a", "5", "-", " ", " ", ". ", "\u{301}", "\u{200d}", "\u{200b}",
+            "\u{202e}", "\u{7}", "\u{2800}", "👩", "灯", "、", "“", "’", "ไ", "\u{a0}",
+        ];
+        let mut dice = Dice(23);
+        let mut told = 0;
+        for _ in 0..10_000 {
+            let mut parts: Vec<(usize, String)> = (0..2 + dice.roll(6))
+                .map(|_| {
+                    let look = dice.roll(5);
+                    let words = (0..1 + dice.roll(4)).map(|_| signs[dice.roll(signs.len())]);
+                    (look, words.collect())
+                })
+                .collect();
+            let block = |parts: &[(usize, String)], site: &str| {
+                let words = parts.iter().map(|(look, words)| match look {
+                    0 => link(site, words),
+                    1 => Inline::Sup(text(words)),
+                    2 => Inline::Strong(vec![Inline::Sub(text(words))]),
+                    _ => Inline::Text(words.clone()),
+                });
+                // It stays in the text and makes the two alike.
+                let end = Inline::Text(" the council voted to keep the harbour open".into());
+                styled(words.chain([end]).collect())
+            };
+            let old = [block(&parts, "https://a.example/")];
+            let is_seen =
+                |(look, words): &(usize, String)| *look == 0 && weight(&clean(words, false)) > 0;
+            let has_link = parts.iter().any(is_seen);
+            let is_told = |new: &[Block]| match compared(&old, new) {
+                Comparison::Lines { lines, .. } => lines
+                    .iter()
+                    .any(|line| line.other == Some(OtherChange::LinkSite)),
+                Comparison::TooDifferent => panic!("{old:?} {new:?}"),
+            };
+            assert_eq!(
+                is_told(&[block(&parts, "https://b.example/")]),
+                has_link,
+                "{old:?}"
+            );
+            // Words beside the links change.
+            let at = dice.roll(parts.len() + 1);
+            parts.insert(at, (3, " pays ".into()));
+            assert!(!is_told(&[block(&parts, "https://a.example/")]), "{old:?}");
+            told += usize::from(is_told(&[block(&parts, "https://b.example/")]) && has_link);
+        }
+        assert!(told > 3_000, "{told}");
+    }
+
+    /// Each becomes eight characters.
+    #[test]
+    fn too_many_written_signs_are_not_compared() {
+        let prose = |count: usize| [paragraph(&("\u{7}".repeat(count) + "a"))];
+        let rows = |count: usize| [code(&("\u{200b}".repeat(count) + "a"))];
+        for text in [prose as fn(usize) -> [Block; 1], rows] {
+            let (most, too_many) = (text(MAX_WRITTEN), text(MAX_WRITTEN + 1));
+            assert!(has_same_words(&compared(&most, &most)));
+            assert_eq!(compared(&too_many, &most), Comparison::TooDifferent);
+            assert_eq!(compared(&most, &too_many), Comparison::TooDifferent);
+        }
+        // Of all lines together.
+        let many = vec![paragraph("\u{7}\u{7}a"); MAX_WRITTEN / 2 + 1];
+        assert_eq!(compared(&many, &many), Comparison::TooDifferent);
+        // Those that are left out do not count, and neither do joiners that an emoji needs.
+        for block in [
+            paragraph(&("\u{200b}".repeat(MAX_WRITTEN + 1) + "a")),
+            code(&"👩\u{200d}🚀".repeat(MAX_WRITTEN + 1)),
+            code(&"\t\n a".repeat(MAX_WRITTEN)),
+        ] {
+            let block = [block];
+            assert!(has_same_words(&compared(&block, &block)));
+        }
+    }
+
+    #[test]
+    fn a_part_of_another_kind_stays_by_itself() {
+        let parts = [
+            "The bridge was closed on Sunday.",
+            "Engineers found a crack in it.",
+        ];
+        check_read(
+            &[paragraph(&parts.join(" "))],
+            &[paragraph(parts[0]), quote(parts[1])],
+            &[
+                "The bridge was closed on Sunday.[- Engineers found a crack in it.-]",
+                "> {+Engineers found a crack in it.+}",
+            ],
+        );
+    }
+
+    /// The last line has two words of the first one. They are still there for the first.
+    #[test]
+    fn a_line_that_is_no_part_takes_no_words() {
+        let [first, second, other] = [
+            "Engineers found cracks there.",
+            "The bridge over the river was closed on Sunday by order of the mayor.",
+            "Engineers found work for many hundreds of young people in neighbouring villages.",
+        ];
+        check_read(
+            &[paragraph(&format!("{first} {second}"))],
+            &[first, second, other].map(paragraph),
+            &[first, second, &format!("{{+{other}+}}")],
+        );
+    }
+
+    /// The one in the middle could be a part of both.
+    #[test]
+    fn a_line_is_a_part_of_one_line_only() {
+        let [first, middle, last] = [
+            "The bridge over the river was closed on Sunday by order of the mayor.",
+            "Nobody was hurt.",
+            "Schools in every village will open again after the long winter holidays.",
+        ];
+        let apart = [first, middle, last].map(paragraph);
+        let joined =
+            [format!("{first} {middle}"), format!("{middle} {last}")].map(|line| paragraph(&line));
+        check_read(
+            &joined,
+            &apart,
+            &[first, middle, &format!("[-{middle}-] {last}")],
+        );
+        check_read(
+            &apart,
+            &joined,
+            &[
+                &format!("{first} {middle}"),
+                &format!("{{+{middle}+}} {last}"),
+            ],
+        );
+    }
+
     #[test]
     fn the_most_alike_line_is_taken() {
         check_read(
@@ -2682,6 +3039,21 @@ mod tests {
             &[
                 "{+The council will sell the library of the town and its park.+}",
                 "The council will sell the old lighthouse in[- March-]{+ April+}.",
+            ],
+        );
+        // Also when it comes first.
+        check_read(
+            &[paragraph(
+                "The council will sell the old lighthouse in March.",
+            )],
+            &[
+                "The council will sell the old lighthouse in April.",
+                "The council will sell the library of the town and its park.",
+            ]
+            .map(paragraph),
+            &[
+                "The council will sell the old lighthouse in[- March-]{+ April+}.",
+                "{+The council will sell the library of the town and its park.+}",
             ],
         );
     }
