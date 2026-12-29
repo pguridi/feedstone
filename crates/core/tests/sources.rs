@@ -2053,6 +2053,12 @@ fn the_logo_of_medium_is_no_picture_of_a_feed() {
     }
     let own = "https://cdn-images-1.medium.com/proxy/1*abc.png";
     assert_eq!(named(own), Some(url(own)));
+    // Another picture of the same feed still counts.
+    let both = format!(
+        r#"<feed xmlns="http://www.w3.org/2005/Atom"><id>a</id><title>A</title>
+        <logo>https://miro.medium.com/1*TGH72Nnw24QL3iV9IOm4VA.png</logo><icon>{own}</icon></feed>"#
+    );
+    assert_eq!(parse(&both).unwrap().picture, Some(url(own)));
 }
 
 /// A feed can write anything there, and it must not cost its articles.

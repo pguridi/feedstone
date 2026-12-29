@@ -26,6 +26,10 @@ const MIN_ICON_SIDE: u32 = 16;
 const JPEG_QUALITY: u8 = 80;
 /// Whatever has this or more of each color cannot be seen on the white tile that the UI gives an icon.
 const NEARLY_WHITE: u8 = 225;
+/// Below this it is hard to see there. That is no reason to refuse it.
+const PALE: u8 = 240;
+/// One pixel in so many may be a thin line.
+const THIN: usize = 500;
 /// The ground for a white drawing. It can be told from the dark theme too.
 const DARK: Rgba<u8> = Rgba([63, 63, 70, 255]);
 
@@ -142,22 +146,41 @@ fn make_icon(picture: DynamicImage) -> Option<Small> {
     Some(small(bytes))
 }
 
-/// Whether an icon is a white drawing on a clear ground. `None` when it shows nothing on any ground.
+/// Whether an icon needs the dark ground to be seen. `None` when it shows nothing on any ground. In doubt it is
+/// kept as it is.
 fn needs_ground(icon: &RgbaImage) -> Option<bool> {
-    // Fewer than one in 100 are only the edge of something.
-    let has = |is: fn(&Rgba<u8>) -> bool| {
+    // One in so many pixels.
+    let has = |one_in: usize, is: fn(&Rgba<u8>) -> bool| {
         let count = icon.pixels().filter(|pixel| is(pixel)).count();
-        count * 100 >= icon.pixels().len()
+        count * one_in >= icon.pixels().len()
     };
-    let can_be_seen = has(|Rgba([colors @ .., alpha])| {
-        let mut colors = colors.iter();
-        colors.any(|color| over(*color, *alpha, 255) < NEARLY_WHITE)
-    });
-    if can_be_seen {
+    if has(100, |pixel| darkest(pixel, 255) < NEARLY_WHITE) {
         return Some(false);
     }
-    let is_drawing = has(|pixel| pixel[3] >= 128) && has(|pixel| pixel[3] < 128);
-    is_drawing.then_some(true)
+    // Fewer than that may be a thin line, or only the edge of something. What stands on a white tile of its own
+    // is no edge.
+    let has_line = has(THIN, |pixel| darkest(pixel, 255) < NEARLY_WHITE);
+    let has_own_ground = has(THIN, |pixel| {
+        pixel[3] == 255 && darkest(pixel, 255) < NEARLY_WHITE
+    }) && has(2, |pixel| {
+        pixel[3] == 255 && darkest(pixel, 255) >= NEARLY_WHITE
+    });
+    let shows_on_dark = has(100, |pixel| darkest(pixel, DARK[0]) >= DARK[0] + 40)
+        && has(100, |pixel| darkest(pixel, DARK[0]) < DARK[0] + 40);
+    if shows_on_dark && !has_own_ground {
+        return Some(true);
+    }
+    let is_pale = has(100, |pixel| darkest(pixel, 255) < PALE);
+    (has_line || is_pale).then_some(false)
+}
+
+/// The darkest of the three colors of a pixel on this grey.
+fn darkest(Rgba([colors @ .., alpha]): &Rgba<u8>, ground: u8) -> u8 {
+    colors
+        .map(|color| over(color, *alpha, ground))
+        .into_iter()
+        .min()
+        .unwrap_or(ground)
 }
 
 fn small(bytes: Vec<u8>) -> Small {

@@ -67,7 +67,7 @@ pub struct FeedInfo {
     pub own_title: String,
     /// Whether the user or a file gave it a name.
     pub named: bool,
-    /// The site the feed belongs to, as the feed says.
+    /// The site the feed belongs to, as the feed says or, when it names none, as the import that brought it.
     pub site: Option<Url>,
     pub important: bool,
     /// As the user chose or, until then, whether its address looks like it.
@@ -185,8 +185,8 @@ pub struct Failing {
 }
 
 impl Store {
-    /// Subscribes to a feed. One with the same address is kept, with the new title and site. One
-    /// that was removed starts anew, but private if it was: only `restore_feed` keeps its places and
+    /// Subscribes to a feed. One with the same address is kept, with the new title and site, or
+    /// with the site that is known when there is no new one. One that was removed starts anew, but private if it was: only `restore_feed` keeps its places and
     /// all that was chosen for it.
     pub fn add_feed(&self, url: &Url, title: &str, site: Option<&Url>) -> Result<Uuid, StoreError> {
         let mut conn = self.conn();
@@ -197,7 +197,8 @@ impl Store {
     }
 
     /// Gives a feed its first title and site, when it was added without a title. Later ones change
-    /// neither. When it names no site, the one that came with it stays, as from an import. Comes before `save_items`, so that the first articles are indexed with the title.
+    /// neither. When it names no site, the one that came with it stays, as from an import. Comes before
+    /// `save_items`, so that the first articles are indexed with the title.
     pub fn fill_feed(&self, id: Uuid, title: &str, site: Option<&Url>) -> Result<(), StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -491,7 +492,7 @@ pub(super) fn add_feed(
     let before = known.map(|feed| title_of(tx, feed.0)).transpose()?;
     let feed: Id = tx.query_row(
         "INSERT INTO feed (id, url, title, site) VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT (url) DO UPDATE SET title = excluded.title, site = excluded.site
+         ON CONFLICT (url) DO UPDATE SET title = excluded.title, site = ifnull(excluded.site, site)
          RETURNING id",
         params![
             Id(Uuid::now_v7()),
