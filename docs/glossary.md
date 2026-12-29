@@ -21,6 +21,9 @@ Use these words in code, docs and the interface.
 | Old article | One that was older than 7 days, or had no date, when its feed was first read. It counts as read and is no news. The newest one of a new feed is never old |
 | Topic | A label from the fixed list that ships with the app. It has two levels: see `docs/taxonomy.md` |
 | Catalogue | The feeds that ship with the app, by topic, for the first run, browsing and suggestions: see `docs/catalogue.md` |
+| Discover | The screen that shows the catalogue. The code in `sources/discover.rs` is something else: it finds the feeds that a page names |
+| Look | The latest titles of a feed that is not followed. Its site is asked, and nothing is stored |
+| Stopped feed | One that failed for so long that it is asked only about once a month. The interface never calls it dead |
 | Rhythm | How often a feed posts, from many times a day to rarely |
 | Tag | A free-form label on an article, from AI or from the publisher |
 | Publisher tag | A tag the site or feed put on its own article |

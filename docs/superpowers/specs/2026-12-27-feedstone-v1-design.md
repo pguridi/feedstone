@@ -136,6 +136,9 @@ Outside plugins are not loaded in v1. **[call]** The plan for them:
 - OPML import and export, with folders as deep as the file has them, up to 32 levels. This is v1's only sharing feature.
 - **Private feeds** (such as paid podcasts with a token in the URL) are supported. Their URLs are treated as secrets: redacted from logs, never in shareable data, and left out of OPML exports unless the user includes them. Likely tokens are detected, and the user can mark any feed private. **[call]**
 - **First run:** the user picks topics and follows the feeds that the catalogue offers for each, about two for each language that they read. No site is asked before they press Start. "See all feeds" opens Discover.
+- **The catalogue** is a list of checked feeds by topic, in three languages, and part of the app. It changes only with an update. See `docs/catalogue.md`.
+- **A feed stops** when its site says "gone for good" (410) on 3 different days, or when it failed in any other way on at least 10 different days over at least 30 days. A day counts only when a feed of another site worked. A feed at home never stops by itself. A stopped feed is asked about once a month, and nothing of it is removed until the user does it.
+- A stopped feed comes back by itself when it has an entry that feedstone knows from before. Otherwise nothing is stored until the user chooses "Follow it anyway", because somebody else may have the address now.
 
 Fetching continues in the menu bar after the window closes. Gaps while the Mac is off are accepted.
 - Closing the window hides it, and its icon leaves the Dock. The setting "Keep running" is on at first; without it, closing ends the app. Cmd+Q always does.
@@ -258,9 +261,11 @@ Modern and minimal, in the spirit of Linear. Light and dark. Everything reachabl
 
 The daily set is stored, not recalculated on every refresh. It is picked at the first open of each local day, and fills up to 10 until the first refresh of that day has ended. One without a network does not count. **[call]** In phase 1, before AI ranking, picks come from feeds and keywords marked important.
 
-**Folders** hold feeds and other folders. A feed is subscribed once and may stand in several. The tree of folders and feeds stands in the sidebar, under Home, Saved and Search, with its own scrolling, so that Settings is always visible. A window with only icons there has it on the Feeds screen. Choosing a folder or a feed opens its list, newest first and without what is done, in the chosen layout. Esc goes from an article to its list, and from there to Home. "Mark all as done" works on such a list, with Undo. What came into the list on the screen after it was loaded stays. Closed folders stay closed after a restart, and the menu of a folder closes or opens all. A new folder at the top level comes first. While a folder or feed has the focus, E, S and O do nothing; J and K go on to the articles.
+**Folders** hold feeds and other folders. A feed is subscribed once and may stand in several. The tree of folders and feeds stands in the sidebar, under Home, Saved and Search, with its own scrolling, so that Settings is always visible. A window with only icons there has it on the Feeds screen. Discover stands under Search. Choosing a folder or a feed opens its list, newest first and without what is done, in the chosen layout. Esc goes from an article to its list, and from there to Home. "Mark all as done" works on such a list, with Undo. What came into the list on the screen after it was loaded stays. Closed folders stay closed after a restart, and the menu of a folder closes or opens all. A new folder at the top level comes first. While a folder or feed has the focus, E, S and O do nothing; J and K go on to the articles.
 
 **Old articles.** What the first answer of a new feed brings is no news when it was published more than 7 days before the user added the feed, or has no date: it does not count as unread and is not in Home, but stays in the list of its feed. The newest article of that answer is always news, and so is everything that comes later. A story in a group is old only when it is for all its feeds. Articles from before this was stored are all news.
+
+**Discover** shows the feeds of the catalogue by topic, for the languages that the user reads, with a search over names, sites, subjects and descriptions, with or without accents. Up to six suggestions come first, each with the followed feeds that led to it. Opening it, searching and the suggestions ask no site. "Latest articles" asks the site of one feed for its newest five titles and stores nothing. Following takes one click, and so does taking it back.
 
 **Two layouts, chosen in settings:**
 - **One list** (default): opening an article takes over the main area.
@@ -316,6 +321,8 @@ Security is paramount in this project. The threat model, defences and accepted r
 ## 15. Errors
 
 - A failing feed keeps its old items, retries with backoff, and shows a quiet marker with the reason. No pop-ups.
+- Feeds that stopped stand in one list on the Feeds screen, with the reason and since when, and with a mark in the sidebar. The user can try again, look for a new address on the site, replace the feed or remove it. Another feed of the same site in the catalogue is offered at once.
+- Replacing a feed gives the other one its folders and settings, and keeps only the saved articles of the old one. It is one transaction, and so is its Undo, so quitting leaves one of the two states. Undo is there until the app ends.
 - AI failures never block reading. Jobs retry a limited number of times; an invalid response is discarded, not shown.
 - Work is stored as jobs, so quitting mid-task loses nothing.
 

@@ -1,6 +1,7 @@
 import { act } from "@testing-library/react";
 
-type Fake = { paused: boolean; time: number; length: number };
+type Fake = { paused: boolean; time: number; length: number; seeking: boolean };
+const blank = (): Fake => ({ paused: true, time: 0, length: NaN, seeking: false });
 
 /**
  * Gives every `<audio>` and `<video>` of a test a player without sound, because jsdom has none. It does
@@ -11,23 +12,34 @@ export function fakeMedia() {
   /** Every address that a player got, in order. */
   const sources: { element: HTMLMediaElement; url: string }[] = [];
   const fake = (element: Element) => {
-    if (!fakes.has(element)) fakes.set(element, { paused: true, time: 0, length: NaN });
+    if (!fakes.has(element)) fakes.set(element, blank());
     return fakes.get(element)!;
   };
   const send = (element: Element, events: string[]) => events.forEach((event) => void element.dispatchEvent(new Event(event)));
   const fire = (element: Element, ...events: string[]) => act(async () => send(element, events));
   /** Real players tell what happened a little later. */
   const tell = (element: Element, ...events: string[]) => queueMicrotask(() => act(() => send(element, events)));
-  const empty = (element: Element) => fakes.set(element, { paused: true, time: 0, length: NaN });
+  const empty = (element: Element) => fakes.set(element, blank());
+  /** What becomes of a jump: "lost" is without a word, and "late" waits for `lands`. */
+  const jumps: { go: "at once" | "late" | "lost"; asked: number[]; seekable: [number, number][] } = {
+    go: "at once", asked: [], seekable: [[0, Infinity]],
+  };
 
   const property = (name: string, get: (this: HTMLMediaElement) => unknown, set?: (this: HTMLMediaElement, value: never) => void) =>
     Object.defineProperty(HTMLMediaElement.prototype, name, { configurable: true, get, set });
   property("paused", function () { return fake(this).paused; });
   property("duration", function () { return fake(this).length; });
   property("currentTime", function () { return fake(this).time; }, function (value: number) {
-    fake(this).time = value;
-    tell(this, "timeupdate", "seeked");
+    jumps.asked.push(value);
+    if (jumps.go === "lost") return;
+    const seeking = jumps.go === "late";
+    Object.assign(fake(this), { time: value, seeking });
+    tell(this, "seeking", ...(seeking ? [] : ["timeupdate", "seeked"]));
   });
+  property("seeking", function () { return fake(this).seeking; });
+  property("seekable", () => ({
+    length: jumps.seekable.length, start: (i: number) => jumps.seekable[i]![0], end: (i: number) => jumps.seekable[i]![1],
+  }));
   property("src", function () { return this.getAttribute("src") ?? ""; }, function (url: string) {
     this.setAttribute("src", url);
     empty(this);
@@ -65,6 +77,12 @@ export function fakeMedia() {
     goesTo: (seconds: number, element = newest()) => {
       fake(element).time = seconds;
       return fire(element, "timeupdate");
+    },
+    jumps,
+    /** A late jump is over, here or somewhere else. */
+    lands: (seconds?: number, element = newest()) => {
+      Object.assign(fake(element), { seeking: false, time: seconds ?? fake(element).time });
+      return fire(element, "timeupdate", "seeked");
     },
     ends: (element = newest()) => {
       Object.assign(fake(element), { time: fake(element).length, paused: true });

@@ -202,7 +202,8 @@ impl Backend {
     }
 
     /// Takes back `replace_feed`, as long as the app runs. One that failed can be repeated, and one more
-    /// than needed changes nothing. The order does not matter: see `Store::undo_one_of`.
+    /// than needed changes nothing. The UI takes back the newest first. Two replacements by the same feed
+    /// can also be taken back in the other order: see `Store::undo_one_of`.
     pub fn undo_replace(self: &Arc<Self>, id: &str) -> Answer<()> {
         let old = parse_id(id)?;
         let mut done = lock(&self.replacing.done);
