@@ -151,7 +151,7 @@ test("the hook points to the script when an agent starts heavy work without it",
   }
   for (const command of [
     "scripts/queue.sh cargo test -p feedstone-core",
-    "scripts/queue.sh --small cargo nextest run --test pipeline",
+    "scripts/queue.sh --small cargo nextest run --test it pipeline::",
     "cargo fmt --check && cargo tree",
     "cargo test --help",
     "cargo nextest list | wc -l",
