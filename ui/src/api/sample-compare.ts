@@ -94,12 +94,11 @@ export function sampleCompare(from: SampleText, to: SampleText): Comparison {
     const added = now.slice(j, nextNow);
     for (const line of old.slice(i, nextOld)) {
       const at = added.findIndex((other) => changedLine(line, other));
-      if (at < 0) {
-        lines.push(whole(line, "removed"));
-        continue;
+      if (at < 0) lines.push(whole(line, "removed"));
+      else {
+        lines.push(...added.splice(0, at).map((other) => whole(other, "added")));
+        lines.push(changedLine(line, added.shift()!)!);
       }
-      const [pair, ...before] = added.splice(0, at + 1).reverse();
-      lines.push(...before.reverse().map((other) => whole(other, "added")), changedLine(line, pair!)!);
     }
     lines.push(...added.map((line) => whole(line, "added")));
     if (nextOld < old.length) lines.push(unchanged(old[nextOld]!, now[nextNow]!));

@@ -54,7 +54,7 @@ pub use lists::ListId;
 pub use replace::Replaced;
 pub(crate) use stopped::MONTH;
 pub use stopped::{Sign, Traits};
-pub use versions::{History, KeptVersion, VersionInfo, Waiting, Why};
+pub use versions::{ComparedText, History, KeptVersion, VersionInfo, Waiting, Why};
 
 /// How long `open` waits for another process that is creating the database. The same as the wait
 /// of `rusqlite` for any other lock.

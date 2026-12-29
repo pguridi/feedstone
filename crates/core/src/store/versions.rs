@@ -110,6 +110,22 @@ pub enum Why {
     Short,
 }
 
+/// A text as its own source gave it. The reader may show it under a title that is from elsewhere.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ComparedText {
+    pub title: Option<String>,
+    pub blocks: Vec<Block>,
+}
+
+impl ComparedText {
+    pub fn words(&self) -> Words<'_> {
+        Words {
+            title: self.title.as_deref(),
+            blocks: &self.blocks,
+        }
+    }
+}
+
 /// What is compressed of a version.
 #[derive(Serialize)]
 struct Content<'a> {
@@ -127,23 +143,71 @@ impl Store {
     /// The history of what an article shows, the newest first. Empty when there is only one text. Without
     /// texts of another site or of another owner of the feed.
     pub fn versions(&self, article: Uuid) -> Result<Vec<VersionInfo>, StoreError> {
-        let (article, texts) = self.with_texts(article)?;
+        let (article, texts) = read_with_texts(&self.conn(), article)?;
         Ok(texts.map_or(vec![], |texts| texts.infos(&article)))
     }
 
     /// One text from the history of an article, as it was. `NotFound` for any other, whether or not it exists.
     /// What belongs to the story, such as "saved" and its feeds, is that of now. It has no sound and no comment.
     pub fn version(&self, article: Uuid, version: Uuid) -> Result<Article, StoreError> {
-        let (shown, texts) = self.with_texts(article)?;
-        let texts = texts.ok_or(StoreError::NotFound)?;
-        let is_listed = texts.listed(&shown).any(|one| one.id == version);
         let conn = self.conn();
-        let found = match is_listed {
-            true => readable(by_id(&conn, version))?.flatten(),
-            false => None,
-        };
-        let (source, found) = found.ok_or(StoreError::NotFound)?;
+        let (shown, texts) = read_with_texts(&conn, article)?;
+        let texts = texts.ok_or(StoreError::NotFound)?;
+        let (source, found) = texts.read(&conn, &shown, version)?;
         super::articles::as_article(&conn, shown, texts.article, source, found)
+    }
+
+    /// Two texts from the history of an article. `None` is the shown one. `NotFound` as in `version`, and for an
+    /// article that has only one text.
+    pub fn texts_to_compare(
+        &self,
+        article: Uuid,
+        versions: [Option<Uuid>; 2],
+    ) -> Result<[ComparedText; 2], StoreError> {
+        let conn = self.conn();
+        let (shown, texts) = read_with_texts(&conn, article)?;
+        let texts = texts.ok_or(StoreError::NotFound)?;
+        let read = |version| -> Result<ComparedText, StoreError> {
+            let found = match version {
+                Some(version) => texts.read(&conn, &shown, version)?.1,
+                None => readable(stored_version(&conn, texts.article, shown.text_source))?
+                    .flatten()
+                    .ok_or(StoreError::NotFound)?,
+            };
+            Ok(ComparedText {
+                title: found.metadata.title.map(|title| title.value),
+                blocks: found.content.blocks,
+            })
+        };
+        let [from, to] = versions;
+        Ok([read(from)?, read(to)?])
+    }
+
+    /// Notes that the user read one text from the history of an article, which says nothing about the article
+    /// itself. `NotFound` as in `version`.
+    pub fn mark_version_read(&self, article: Uuid, version: Uuid) -> Result<(), StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (shown, texts) = read_with_texts(&tx, article)?;
+        if !texts.is_some_and(|texts| texts.has(&shown, version)) {
+            return Err(StoreError::NotFound);
+        }
+        tx.prepare_cached(
+            "INSERT INTO article_version_state (id, version_id, read_at, updated_at, device_id)
+             VALUES (?1, ?2, ?3, ?3, (SELECT id FROM device))
+             ON CONFLICT (version_id) DO UPDATE SET
+                 read_at = excluded.read_at,
+                 updated_at = excluded.updated_at,
+                 device_id = excluded.device_id,
+                 deleted_at = NULL",
+        )?
+        .execute(params![
+            Id(Uuid::now_v7()),
+            Id(version),
+            Time(Timestamp::now())
+        ])?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Lets the newest text take the place of the shown one, which stays as a version. Of a saved article, that
@@ -151,7 +215,7 @@ impl Store {
     pub fn show_newest(&self, article: Uuid) -> Result<(), StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (shown, texts) = read_with_texts(&tx, article)?.ok_or(StoreError::NotFound)?;
+        let (shown, texts) = read_with_texts(&tx, article)?;
         let Some(texts) = texts else {
             return Ok(());
         };
@@ -173,10 +237,6 @@ impl Store {
         search::index_all(&tx, &changed)?;
         tx.commit()?;
         Ok(())
-    }
-
-    fn with_texts(&self, article: Uuid) -> Result<(Article, Option<Texts>), StoreError> {
-        read_with_texts(&self.conn(), article)?.ok_or(StoreError::NotFound)
     }
 
     /// All texts that are kept of one article, whichever stands for its story, oldest first. Also those of
@@ -945,12 +1005,10 @@ struct Stored {
 fn read_with_texts(
     conn: &Connection,
     article: Uuid,
-) -> Result<Option<(Article, Option<Texts>)>, StoreError> {
-    let Some((article, shown)) = read_shown(conn, article)? else {
-        return Ok(None);
-    };
+) -> Result<(Article, Option<Texts>), StoreError> {
+    let (article, shown) = read_shown(conn, article)?.ok_or(StoreError::NotFound)?;
     let texts = Texts::of(conn, &shown, article.sources.len() == 1)?;
-    Ok(Some((article, texts)))
+    Ok((article, texts))
 }
 
 impl Texts {
@@ -1082,6 +1140,24 @@ impl Texts {
         self.texts
             .iter()
             .filter(move |one| !one.is_excerpt || !(is_of_page || has_whole && !one.waits))
+    }
+
+    fn has(&self, shown: &Article, version: Uuid) -> bool {
+        self.listed(shown).any(|one| one.id == version)
+    }
+
+    /// One of `listed`, with its text. `NotFound` for any other, and for a damaged one.
+    fn read(
+        &self,
+        conn: &Connection,
+        shown: &Article,
+        version: Uuid,
+    ) -> Result<(ContentSource, Version), StoreError> {
+        let found = match self.has(shown, version) {
+            true => readable(by_id(conn, version))?.flatten(),
+            false => None,
+        };
+        found.ok_or(StoreError::NotFound)
     }
 
     /// The newest text of a source that waits.
