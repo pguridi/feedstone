@@ -57,10 +57,10 @@ Many workspaces share this computer, so whatever is heavy waits for its turn beh
 ## Tests and disk space
 
 - While you work, run only the tests that your change touches. Run the whole suites once, before you report.
-- A test that only computes, touches no file, clock, socket or process, and takes 2 seconds or more has a name that begins with `heavy_`. For a pull request, CI runs those only on Linux.
+- A test has a name that begins with `heavy_` when it takes 2 seconds or more and only computes: no file, socket or process, no clock except to limit its own time, and no library with other code for each processor (pictures, hashes, compression, HTML, XML). For a pull request, CI runs those only on Linux.
 - A test that waits for a server gets a short time limit through a parameter of the code. No test reaches the internet.
 - When `target/` is above 8 GB and nothing runs in it: `cargo clean -p feedstone-core -p feedstone-desktop`.
-- When the task is done: `cargo clean`. Copies made for a review are deleted with the report.
+- When the task is done: `cargo clean`. Delete copies made for a review when you report.
 
 ## Finishing a change
 

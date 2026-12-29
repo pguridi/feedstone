@@ -15,7 +15,7 @@ while :; do
     *) break ;;
   esac
 done
-if [ $# -eq 0 ] || ! [[ "$limit" =~ ^[0-9]+$ ]]; then
+if [ $# -eq 0 ] || ! [[ "$limit" =~ ^[0-9]{1,6}$ ]]; then
   echo "usage: queue.sh [--small] [--limit SECONDS] COMMAND..." >&2
   exit 2
 fi
@@ -36,8 +36,9 @@ fi
 command -v "$lock" > /dev/null || { echo "queue: there is no $lock" >&2; exit 1; }
 folder="$cache/feedstone-queue"
 mkdir -p "$folder" || exit 1
-# The command inherits the open file, so the lane stays taken until all that it started has ended. The
-# system frees it then, so nothing is left behind.
+# This script and its watcher hold the open file, so the lane stays taken until the command and its group
+# have ended, also when one of the two is killed. Then the system frees it. The command does not get the
+# file, or a daemon that it leaves behind would keep the lane.
 exec 9>> "$folder/$lane.lock" || exit 1
 
 told="" wait=0
@@ -53,7 +54,7 @@ echo "$* (in $PWD, since $(date +%H:%M))" > "$folder/$lane.txt"
 
 # Each job is a process group of its own, which can be ended as a whole.
 set -m
-"$@" < /dev/null &
+"$@" < /dev/null 9>&- &
 group=$!
 is_there() { kill -0 -- "-$group" 2> /dev/null; }
 end() {
@@ -79,7 +80,7 @@ watch() {
   done
 }
 SECONDS=0
-watch 9>&- &
+watch &
 watcher=$!
 trap 'end; exit 130' INT
 trap 'end; exit 143' TERM HUP

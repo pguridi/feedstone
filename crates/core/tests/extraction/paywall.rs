@@ -348,7 +348,7 @@ fn hostile_data_about_access_is_harmless() {
 }
 
 #[test]
-fn heavy_hostile_pages_about_access_do_not_take_long() {
+fn hostile_pages_about_access_do_not_take_long() {
     let part = r#"{"isAccessibleForFree": false, "cssSelector": ".p"}"#;
     let parts = format!(
         "\"isAccessibleForFree\": false, \"hasPart\": [{}]",

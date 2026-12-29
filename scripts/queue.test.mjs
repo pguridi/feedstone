@@ -48,7 +48,7 @@ test("the exit code, the output and the arguments pass through", options, async 
   assert.equal(await done.code, 7);
   assert.deepEqual([done.out, done.err], ["out\n", "err\n"]);
   assert.equal(await run("kill -KILL $$").code, 128 + 9);
-  for (const flags of [["--limit", "soon"], ["--limit"]]) {
+  for (const flags of [["--limit", "soon"], ["--limit"], ["--limit", "9".repeat(20), "true"]]) {
     const wrong = spawn(script, flags);
     assert.equal(await new Promise((resolve) => wrong.on("exit", resolve)), 2);
   }
@@ -93,6 +93,22 @@ test("when the holder is killed, its command ends too, and only then the next on
   holder.child.kill("SIGKILL");
   assert.equal(await next.code, 0);
   assert.ok(!isAlive(Number(readFileSync(at("pid"), "utf8"))));
+});
+
+test("a daemon that a command leaves behind does not keep the lane", options, async () => {
+  const { at, run } = home();
+  // In a process group of its own, so nothing ends it with the command.
+  const first = run("set -m; sleep 10 & echo $! > pid");
+  assert.equal(await first.code, 0);
+  const pid = Number(readFileSync(at("pid"), "utf8"));
+  try {
+    const next = run("exit 0");
+    assert.equal(await next.code, 0);
+    assert.equal(next.err, "");
+    assert.ok(isAlive(pid));
+  } finally {
+    process.kill(pid);
+  }
 });
 
 test("a run that is too long is ended with all that it started", options, async () => {

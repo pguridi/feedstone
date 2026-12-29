@@ -722,7 +722,7 @@ fn hidden_text_does_not_make_the_article_look_long() {
 }
 
 #[test]
-fn heavy_hostile_pages_do_not_take_long() {
+fn hostile_pages_do_not_take_long() {
     let deep = 200;
     let many = 20_000;
     let pages = [

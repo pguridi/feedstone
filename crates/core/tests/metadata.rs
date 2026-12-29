@@ -698,7 +698,7 @@ fn json_ld_that_points_at_itself_ends() {
 }
 
 #[test]
-fn heavy_a_page_full_of_metadata_is_read_quickly() {
+fn a_page_full_of_metadata_is_read_quickly() {
     let mut html = String::new();
     for n in 0..20_000 {
         html.push_str(r#"<meta property="article:tag" content="same"><a rel="tag">same</a>"#);
@@ -769,7 +769,7 @@ fn a_huge_comma_list_of_tags_is_read_quickly() {
 }
 
 #[test]
-fn heavy_many_names_deep_in_a_page_are_skipped_quickly() {
+fn many_names_deep_in_a_page_are_skipped_quickly() {
     for element in ["<b itemprop=name></b>", "<title></title>"] {
         let html = "<div>".repeat(500) + &element.repeat(2_500_000 / element.len());
         let doc = Document::from(html);

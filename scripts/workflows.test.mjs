@@ -37,7 +37,7 @@ const withActions = (source) => {
 };
 /** What each step that uses this action gives it. There has to be one. */
 const steps = (source, action) => {
-  const found = source.split(`uses: ${action}@`).slice(1).map((step) => step.match(/^.*\n +with:\n((?: {8,}\S.*\n)+)/)?.[1]);
+  const found = source.split(`uses: ${action}`).slice(1).map((step) => step.match(/^.*\n +with:\n((?: {8,}\S.*\n)+)/)?.[1]);
   assert.ok(found.length > 0 && found.every(Boolean), action);
   return found;
 };
@@ -143,7 +143,9 @@ test("every action is pinned by its commit", () => {
 });
 
 test("nothing from a cache gets into what is published", () => {
-  // The jobs that build, sign and publish. The only word about it turns one off.
+  // The jobs that build, sign and publish. setup-node has a cache unless it is turned off, and nothing
+  // else may name one.
+  for (const setup of steps(withActions(text), "actions/setup-node")) assert.match(setup, /^ +package-manager-cache: false$/m);
   assert.doesNotMatch(withActions(text).replace(/^ *package-manager-cache: false\n/gm, ""), /cache|setup-rust/i);
   // The other jobs of the run give them nothing: no outputs, and only reports as files.
   assert.equal(clean(parts(ci, 0).on), "pull_request: workflow_call:");
@@ -158,6 +160,19 @@ test("only develop saves a cache, and never programs", () => {
   for (const cache of caches) {
     assert.equal(clean(cache), "save-if: ${{ github.ref == 'refs/heads/develop' }} cache-bin: false");
   }
+});
+
+test("both crates are tested, and after a merge with all tests on all systems", () => {
+  assert.match(parts(parts(ci, 0).jobs, 2).test, /^ {8}os: \[macos-latest, ubuntu-latest, windows-latest\]$/m);
+  assert.deepEqual(steps(ci, "./.github/actions/nextest").map(clean), [
+    "package: feedstone-core profile: ${{ github.event_name == 'pull_request' && 'pull-request' || 'ci' }} name: core-${{ matrix.os }}",
+    "package: feedstone-desktop name: desktop",
+  ]);
+  // Only the profile of pull requests leaves out tests.
+  assert.match(read(".github/actions/nextest/action.yml"), /^ {4}default: ci$/m);
+  const profiles = plain(".config/nextest.toml").split(/^(?=\[)/m).filter((part) => part.includes("default-filter"));
+  assert.equal(profiles.length, 1);
+  assert.match(profiles[0], /^\[\[profile\.pull-request\.overrides\]\]\n/);
 });
 
 test("the checks of a pull request can only read", () => {

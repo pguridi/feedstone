@@ -738,7 +738,7 @@ impl Dice {
 
 /// Calls what is inside of `alone`, because a panic there would only count as no picture.
 #[test]
-fn heavy_damaged_pictures_never_panic() {
+fn damaged_pictures_never_panic() {
     let picture = halves(24, 20);
     let [png_photo, jpeg, webp_photo] = photos(&picture, 6);
     let (inside, old) = (png(&halves(24, 24)), bmp(16, 16, RED));

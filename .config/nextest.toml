@@ -10,9 +10,8 @@ slow-timeout = { period = "10s", terminate-after = 18 }
 status-level = "slow"
 final-status-level = "slow"
 
-# Tests whose name begins with `heavy_` only compute, for 2 seconds or more on a fast computer. They
-# touch nothing that differs between systems: no file, path, clock, socket or process. So for a pull
-# request they run only on Linux. The longest ones go first, or the others would wait for them at the end.
+# AGENTS.md says which tests are named `heavy_`. They are long, so they go first, or the others would wait
+# for them at the end.
 [[profile.default.overrides]]
 filter = 'test(/(^|::)heavy_/)'
 priority = 50
@@ -24,7 +23,6 @@ threads-required = "num-test-threads"
 
 [profile.ci]
 fail-fast = false
-# The Windows of GitHub is about five times as slow as the computer these tests are written on.
 slow-timeout = { period = "15s", terminate-after = 12 }
 # Ends before the job does, so that there is still a report.
 global-timeout = "20m"
@@ -32,13 +30,16 @@ global-timeout = "20m"
 [profile.ci.junit]
 path = "junit.xml"
 
+# The disk of GitHub's Windows is slow: a test that saves thousands of times needs minutes there, and a
+# second on Linux.
 [[profile.ci.overrides]]
-filter = 'test(/(^|::)heavy_/)'
+platform = 'cfg(windows)'
 slow-timeout = { period = "15s", terminate-after = 40 }
 
 [profile.pull-request]
 inherits = "ci"
 
+# They give the same result everywhere, so for a pull request one system is enough.
 [[profile.pull-request.overrides]]
 platform = 'cfg(not(target_os = "linux"))'
 default-filter = 'not test(/(^|::)heavy_/)'

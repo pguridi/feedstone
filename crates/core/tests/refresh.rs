@@ -3558,7 +3558,7 @@ fn keys(feed: &ParsedFeed) -> HashSet<String> {
 }
 
 #[test]
-fn heavy_items_beyond_the_memory_of_a_feed_keep_all_but_their_text() {
+fn items_beyond_the_memory_of_a_feed_keep_all_but_their_text() {
     let read = || {
         hostile_lists(|n| {
             let date = "Sat, 26 Dec 2026 10:00:00 GMT";
@@ -3587,7 +3587,7 @@ fn heavy_items_beyond_the_memory_of_a_feed_keep_all_but_their_text() {
 
 /// Without a title, an ID or a link, only the text tells them apart.
 #[test]
-fn heavy_items_beyond_the_memory_of_a_feed_stay_apart_without_a_title() {
+fn items_beyond_the_memory_of_a_feed_stay_apart_without_a_title() {
     assert_eq!(keys(&hostile_lists(|_| String::new())).len(), 30);
 }
 

@@ -788,7 +788,7 @@ fn recreated_attributes_are_limited() {
 }
 
 #[test]
-fn heavy_many_attributes_are_refused() {
+fn many_attributes_are_refused() {
     // The parser compares every attribute of a tag with all the others.
     let attributes: String = (0..500_000).map(|n| format!(" a{n}")).collect();
     assert_too_deep(&format!("<p{attributes}>"));
@@ -801,7 +801,7 @@ fn heavy_many_attributes_are_refused() {
 }
 
 #[test]
-fn heavy_slow_searches_are_limited() {
+fn slow_searches_are_limited() {
     // The parser searches all open elements for each of these.
     let deep = "<span>".repeat(500);
     for unit in ["</x>", "<hr>"] {
@@ -859,7 +859,7 @@ fn searches_share_one_limit() {
 }
 
 #[test]
-fn heavy_nested_dropped_tags_are_searched_within_the_limit() {
+fn nested_dropped_tags_are_searched_within_the_limit() {
     // Each looks through everything up to the paragraph. When the work runs out, text is kept.
     let html = format!("{}{}<p>end", "<del>".repeat(450), "<br>".repeat(45_000));
     let html = format!("{html}{}", "</del>".repeat(450));
@@ -878,7 +878,7 @@ fn stored_links_are_limited() {
 }
 
 #[test]
-fn heavy_long_international_host_names_are_limited() {
+fn long_international_host_names_are_limited() {
     let links = |host: &str| {
         let link = |n| format!("<a href=//{host}/{n}>x</a>");
         let html: String = (0..300).map(link).collect();
@@ -916,7 +916,7 @@ fn a_long_link_around_paragraphs_is_not_copied_after_the_limit() {
 }
 
 #[test]
-fn heavy_an_article_has_a_limited_number_of_blocks() {
+fn an_article_has_a_limited_number_of_blocks() {
     let last = |blocks: &[Block]| blocks.last().unwrap().id as usize;
     let html = format!("{}<h2>end</h2>", "<p>x".repeat(MAX_BLOCKS - 1));
     let blocks = convert_html(&html, &base());
@@ -976,7 +976,7 @@ fn count<T>(list: &Vec<T>) -> usize {
 }
 
 #[test]
-fn heavy_an_article_has_a_limited_number_of_parts() {
+fn an_article_has_a_limited_number_of_parts() {
     for (start, unit) in [
         ("", "<br>a"),
         ("", "<b>a</b>c"),
@@ -1027,7 +1027,7 @@ fn a_very_long_article_is_kept_whole() {
 }
 
 #[test]
-fn heavy_a_page_with_too_many_tags_is_refused_and_reduced_to_text() {
+fn a_page_with_too_many_tags_is_refused_and_reduced_to_text() {
     for unit in ["<br>a", "<td>a", "<p>a", "<b>a</b> ", "</b>a<!---->"] {
         let html = unit.repeat(MAX_TAGS + 1);
         assert_eq!(parse_page(&html).err(), Some(ExtractError::TooLarge));
@@ -1245,7 +1245,7 @@ fn check_links(value: &serde_json::Value) {
 }
 
 #[test]
-fn heavy_random_markup_never_panics_or_gives_other_links() {
+fn random_markup_never_panics_or_gives_other_links() {
     let mut random = Random(0x5eed);
     let mut links = 0;
     for _ in 0..20_000 {

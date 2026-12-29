@@ -607,7 +607,7 @@ fn never_gives_out_scripts_or_dangerous_links() {
 }
 
 #[test]
-fn heavy_hostile_pages_do_not_take_long() {
+fn hostile_pages_do_not_take_long() {
     let many = |piece: &str, count| piece.repeat(count);
     let numbered: String = (0..5_000)
         .map(|n| format!("<p>Unique text, {n}, goes here</p>"))

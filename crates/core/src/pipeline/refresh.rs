@@ -1346,6 +1346,14 @@ mod tests {
         }
     }
 
+    #[test]
+    fn news_come_3_seconds_apart_if_nothing_else_is_said() {
+        let (refresher, folder) = refresher([].into());
+        assert_eq!(refresher.tell, Duration::from_secs(3));
+        drop(refresher);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
     /// Or a server that is down would be asked again and again after each sleep.
     #[test]
     fn failures_count_as_one_for_5_minutes_after_the_first() {
