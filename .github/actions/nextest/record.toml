@@ -1,0 +1,6 @@
+# The user configuration of nextest in CI: https://nexte.st/docs/features/record-replay-rerun/
+[experimental]
+record = true
+
+[record]
+enabled = true

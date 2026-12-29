@@ -26,7 +26,10 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal
-      - run: cargo test -p feedstone-core --locked
+      - uses: ./.github/actions/nextest
+        with:
+          package: feedstone-core
+          name: core-${{ matrix.os }}
 
   checks:
     runs-on: ubuntu-latest
@@ -70,6 +73,15 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
+      # The summary and the lines of failures are by Vitest itself: see vite.config.ts.
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-ui
+          path: ui/test-results/junit.xml
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 7
       - run: pnpm build
       - run: pnpm audit --prod
       - run: pnpm run licenses
@@ -85,4 +97,7 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component clippy
       - run: cargo clippy -p feedstone-desktop --all-targets --locked -- -D warnings
       - run: cargo build -p feedstone-desktop --locked
-      - run: cargo test -p feedstone-desktop --locked
+      - uses: ./.github/actions/nextest
+        with:
+          package: feedstone-desktop
+          name: desktop
