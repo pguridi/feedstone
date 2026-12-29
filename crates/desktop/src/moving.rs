@@ -37,6 +37,12 @@ impl Backend {
         asked.await.unwrap_or(Err(ErrorCode::Unknown))
     }
 
+    /// Whether the user agrees. While another dialog is open they are not asked, and it is a no.
+    pub(crate) async fn agrees(self: &Arc<Self>, question: Question) -> Result<bool, ErrorCode> {
+        let agreed = self.ask(|_, dialogs| Ok(dialogs.confirm(question)?.then_some(())));
+        Ok(agreed.await?.is_some())
+    }
+
     /// Adds the feeds of a file that the user picks, and fetches them in the background. `None` when
     /// they cancel.
     pub async fn import_feeds(self: &Arc<Self>) -> Result<Option<ImportReport>, ErrorCode> {

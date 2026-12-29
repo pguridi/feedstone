@@ -344,7 +344,7 @@ fn best_update(
 
 /// Outside text as one line of at most `max` characters, or `None` when nothing visible is left.
 /// Drops control characters and those that hide or reorder text.
-pub(crate) fn plain(text: &str, max: usize) -> Option<String> {
+pub fn plain(text: &str, max: usize) -> Option<String> {
     let mut line = String::new();
     let mut length = 0;
     let mut space = false;

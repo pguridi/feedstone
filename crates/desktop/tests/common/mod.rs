@@ -108,6 +108,8 @@ impl Dialogs for Answers {
                 address,
                 is_encrypted,
             } => format!("connect {address} {is_encrypted}"),
+            // The words of these are tested where they are made.
+            question => format!("{question:?}"),
         });
         self.agrees.load(Ordering::SeqCst)
     }

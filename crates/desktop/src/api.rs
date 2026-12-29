@@ -11,7 +11,10 @@ use feedstone_core::{
     opml::OpmlError,
     pipeline::{self, PipelineError},
     settings::{Interval, ReadingLanguage},
-    store::{FeedError, StoreError},
+    store::{
+        FeedError, StoreError,
+        ai::{AskedFeed, JobKind, JobUse},
+    },
 };
 use serde::{Deserialize, Serialize, Serializer, ser::Error};
 use serde_json::Value;
@@ -680,6 +683,270 @@ impl From<StoreError> for SyncError {
     }
 }
 
+/// All about the AI that the user set up. It has no key.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub struct AiStatus {
+    pub connections: Vec<AiConnection>,
+    /// Only those for which somebody was chosen.
+    pub jobs: Vec<AiJob>,
+    /// For all keys at the known providers together, in billionths of a dollar.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub month_limit: u64,
+    pub used: Vec<AiUse>,
+    /// The feeds whose articles go to an AI outside this computer only if the user allows it.
+    pub feeds: Vec<AiFeed>,
+    /// The key of an AI that was disconnected may still be stored. It is deleted at the next start.
+    pub key_left: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub struct AiConnection {
+    pub id: String,
+    pub provider: AiProvider,
+    pub address: String,
+    pub has_key: bool,
+    /// On this computer, so that nothing leaves it.
+    pub is_here: bool,
+    /// For a month. `null` when none was set.
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub token_limit: Option<u64>,
+    /// Why nothing is asked until the user acts. `null` when nothing is wrong.
+    pub waits: Option<AiProblem>,
+    /// Until when automatic work waits by itself.
+    pub pause: Option<AiPause>,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct AiPause {
+    pub until: String,
+    pub why: AiProblem,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum AiProvider {
+    Openai,
+    Anthropic,
+    Openrouter,
+    /// An address of the user.
+    Own,
+}
+
+/// A type of task that the user chooses a model for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum AiJobKind {
+    Labels,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct AiJob {
+    pub job: AiJobKind,
+    /// The ID of a connection, which can be disconnected.
+    pub connection: String,
+    /// `null` for "Auto".
+    pub model: Option<String>,
+    pub automatic: bool,
+    /// Why it does nothing until the user acts. `null` when nothing is wrong.
+    pub waits: Option<AiProblem>,
+}
+
+/// What one job used at one connection. Tokens and billionths of a dollar.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub struct AiUse {
+    pub connection: String,
+    /// `null` for the tests of models, and for what nobody knows any more.
+    pub job: Option<AiJobKind>,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub month_tokens: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub month_cost: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub today_tokens: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub today_cost: u64,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct AiFeed {
+    pub id: String,
+    pub title: String,
+    pub allowed: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct AiModels {
+    /// In the order of the provider.
+    pub models: Vec<AiModel>,
+    /// Why they are those of the last time. `null` when they are new.
+    pub problem: Option<AiError>,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub struct AiModel {
+    pub id: String,
+    pub name: String,
+    pub is_suggested: bool,
+    /// `null` when nobody told us.
+    pub prices: Option<AiPrices>,
+    /// It is asked nothing until the user sets a limit in tokens.
+    pub needs_limit: bool,
+}
+
+/// In billionths of a dollar for a million tokens.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct AiPrices {
+    #[cfg_attr(test, ts(type = "number"))]
+    pub input: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub output: u64,
+}
+
+/// A limit for a month. Zero stops all.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AiLimit {
+    /// For all keys at the known providers together, in billionths of a dollar.
+    Dollars {
+        #[cfg_attr(test, ts(type = "number"))]
+        most: u64,
+    },
+    /// For one connection. `null` takes the limit away.
+    Tokens {
+        connection: String,
+        #[cfg_attr(test, ts(type = "number | null"))]
+        most: Option<u64>,
+    },
+}
+
+/// Why a command of the AI failed: an error like any other, or one that only an AI has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(untagged)]
+pub enum AiError {
+    Error(ErrorCode),
+    Problem(AiProblem),
+}
+
+/// Also what a connection, a job or a pause waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum AiProblem {
+    /// `http` is only for an AI on this computer or at home, and none was found there.
+    NeedsHttps,
+    /// This cannot be a key.
+    BadKey,
+    /// What answers has no list of models.
+    NoList,
+    /// The server sends us elsewhere, and a key follows nobody.
+    Moved,
+    /// The user or the system did not let the app store, read or delete the key.
+    NoAccess,
+    /// This system has no working store for keys.
+    NoSecretStore,
+    /// The key is not stored any more, so it has to be entered again.
+    NoKey,
+    NotConnected,
+    KeyRefused,
+    AccountNotAllowed,
+    /// Nobody was chosen for this job.
+    NoChoice,
+    /// "Auto" was chosen, and nothing can pick a model yet.
+    Auto,
+    /// Too many articles failed one after the other.
+    JobPaused,
+    ModelGone,
+    /// It has no price that we know, so it needs a limit in tokens first.
+    NeedsLimit,
+    /// Its price is known only in part, so nobody can tell what a request costs at most.
+    NoCost,
+    Limit,
+    Busy,
+    /// The money at the provider is used up.
+    NoMoney,
+    Down,
+    /// Nobody offers the model for the price that we know.
+    TooDear,
+    /// The model gave no answer that can be used.
+    ModelFailed,
+}
+
+impl From<AiProblem> for AiError {
+    fn from(problem: AiProblem) -> Self {
+        AiError::Problem(problem)
+    }
+}
+
+impl From<ErrorCode> for AiError {
+    fn from(code: ErrorCode) -> Self {
+        AiError::Error(code)
+    }
+}
+
+impl From<StoreError> for AiError {
+    fn from(error: StoreError) -> Self {
+        AiError::Error(error.into())
+    }
+}
+
+impl From<AiJobKind> for JobKind {
+    fn from(job: AiJobKind) -> Self {
+        match job {
+            AiJobKind::Labels => JobKind::Labels,
+        }
+    }
+}
+
+impl AiJobKind {
+    /// `None` for one that is no feature.
+    fn of(job: JobKind) -> Option<AiJobKind> {
+        match job {
+            JobKind::Labels => Some(AiJobKind::Labels),
+            JobKind::Test => None,
+        }
+    }
+}
+
+impl From<JobUse> for AiUse {
+    fn from(used: JobUse) -> Self {
+        AiUse {
+            connection: used.connection.to_string(),
+            job: used.job.and_then(AiJobKind::of),
+            month_tokens: used.month.tokens,
+            month_cost: used.month.cost,
+            today_tokens: used.today.tokens,
+            today_cost: used.today.cost,
+        }
+    }
+}
+
+impl From<AskedFeed> for AiFeed {
+    fn from(feed: AskedFeed) -> Self {
+        AiFeed {
+            id: feed.id.to_string(),
+            title: feed.title,
+            allowed: feed.is_allowed,
+        }
+    }
+}
+
 /// This app, and the update that waits for a restart.
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(TS))]
@@ -880,6 +1147,20 @@ mod tests {
             SyncStatus::decl(&config),
             Connecting::decl(&config),
             SyncError::decl(&config),
+            AiStatus::decl(&config),
+            AiConnection::decl(&config),
+            AiPause::decl(&config),
+            AiProvider::decl(&config),
+            AiJobKind::decl(&config),
+            AiJob::decl(&config),
+            AiUse::decl(&config),
+            AiFeed::decl(&config),
+            AiModels::decl(&config),
+            AiModel::decl(&config),
+            AiPrices::decl(&config),
+            AiLimit::decl(&config),
+            AiError::decl(&config),
+            AiProblem::decl(&config),
             UpdateInfo::decl(&config),
             UpdateError::decl(&config),
             PageError::decl(&config),

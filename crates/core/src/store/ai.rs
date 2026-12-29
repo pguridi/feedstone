@@ -536,6 +536,12 @@ impl AiConnection {
         }
     }
 
+    /// Whether this model may be asked nothing until the user sets a limit in tokens.
+    pub fn lacks_limit(&self, model: &Model) -> bool {
+        let has_price = model.prices.as_ref().map(|_| 0);
+        self.token_limit.is_none() && self.needs_tokens(has_price)
+    }
+
     /// Whether another limit in tokens lets it use more. Without one, a server at home is free, and every other lacks
     /// something: a model without a price, or all.
     fn raises(&self, limit: Option<u64>) -> bool {

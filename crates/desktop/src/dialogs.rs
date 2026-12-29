@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use feedstone_core::settings::Settings;
+use feedstone_core::{extract::metadata::plain, settings::Settings};
 use serde::Deserialize;
 use tauri::{AppHandle, Manager, Runtime, WebviewWindow};
 use tauri_plugin_dialog::{
@@ -42,7 +42,46 @@ pub enum Question {
     /// To send the password to a sync server, and from then on what is read there. `address` is the whole
     /// one, as the user typed it.
     ConnectServer { address: String, is_encrypted: bool },
+    /// To send the key and later articles to this AI. `address` is the whole one.
+    ConnectAi {
+        address: String,
+        has_key: bool,
+        /// Whether it is one of the providers that the app knows, where the account of the user pays.
+        is_known: bool,
+        /// Whether it is on this computer, where private feeds need no permission.
+        is_here: bool,
+        is_encrypted: bool,
+    },
+    /// To send new articles without asking each time.
+    AutomaticAi(Reader),
+    /// The same, when another connection or model is to do it.
+    ChangeAi(Reader),
+    /// To let every AI read a private feed.
+    AllowFeedAi { name: String },
+    /// In billionths of a dollar for a month.
+    RaiseAiDollars { limit: u64 },
+    /// In tokens for a month. `None` takes the limit away.
+    RaiseAiTokens { address: String, limit: Option<u64> },
+    /// To send one request above the limit, which uses at most this.
+    PassAiLimit { tokens: u64, cost: Option<u64> },
 }
+
+/// Who would get articles. The names are as they came: [`Texts::show`] cleans them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reader {
+    pub address: String,
+    /// `None` for "Auto".
+    pub model: Option<String>,
+    /// The private feeds whose articles go along.
+    pub private_feeds: Vec<String>,
+    /// How many others stay out.
+    pub left_out: usize,
+}
+
+/// The longest name of a feed or a model in a question, in characters. The rest of it is cut.
+const MAX_NAME: usize = 60;
+/// How many feeds a question names.
+const MAX_FEEDS: usize = 5;
 
 /// How long no question is asked after a refusal.
 const REST: Duration = Duration::from_secs(5);
@@ -123,6 +162,38 @@ struct Texts {
     connect_server_http: String,
     connect: String,
     do_not_connect: String,
+    connect_ai: String,
+    connect_ai_text: String,
+    connect_ai_here: String,
+    connect_ai_key: String,
+    connect_ai_paid: String,
+    connect_ai_http: String,
+    automatic_ai: String,
+    automatic_ai_text: String,
+    automatic_yes: String,
+    change_ai: String,
+    change_ai_text: String,
+    change_yes: String,
+    ai_model: String,
+    ai_model_auto: String,
+    ai_private_feeds: String,
+    ai_more_one: String,
+    ai_more_other: String,
+    ai_left_out_one: String,
+    ai_left_out_other: String,
+    allow_feed_ai: String,
+    allow_feed_ai_text: String,
+    raise_ai_limit: String,
+    raise_ai_dollars_text: String,
+    raise_ai_tokens_text: String,
+    raise_ai_no_limit_text: String,
+    raise_yes: String,
+    pass_ai_limit: String,
+    pass_ai_limit_cost: String,
+    pass_ai_limit_tokens: String,
+    pass_yes: String,
+    keep_as_it_is: String,
+    decimal_point: String,
     cancel: String,
 }
 
@@ -174,6 +245,83 @@ impl Texts {
                 let text = text.replace("{{address}}", address);
                 (self.connect_server, text, self.connect, self.do_not_connect)
             }
+            Question::ConnectAi {
+                address,
+                has_key,
+                is_known,
+                is_here,
+                is_encrypted,
+            } => {
+                let first = match is_here {
+                    true => self.connect_ai_here,
+                    false => self.connect_ai_text,
+                };
+                let mut text = first.replace("{{address}}", address);
+                for (part, is_true) in [
+                    (self.connect_ai_key, *has_key),
+                    (self.connect_ai_paid, *is_known),
+                    // What stays on this computer passes no network.
+                    (self.connect_ai_http, !is_encrypted && !is_here),
+                ] {
+                    if is_true {
+                        text += &format!("\n\n{part}");
+                    }
+                }
+                (self.connect_ai, text, self.connect, self.do_not_connect)
+            }
+            Question::AutomaticAi(reader) => (
+                self.automatic_ai.clone(),
+                self.reader(&self.automatic_ai_text, reader),
+                self.automatic_yes,
+                self.keep_as_it_is,
+            ),
+            Question::ChangeAi(reader) => (
+                self.change_ai.clone(),
+                self.reader(&self.change_ai_text, reader),
+                self.change_yes,
+                self.keep_as_it_is,
+            ),
+            Question::AllowFeedAi { name } => {
+                let text = format!("{}\n{}", self.allow_feed_ai_text, line(name));
+                (self.allow_feed_ai, text, self.allow, self.do_not_allow)
+            }
+            Question::RaiseAiDollars { limit } => {
+                let cost = dollars(*limit, &self.decimal_point);
+                let text = self.raise_ai_dollars_text.replace("{{cost}}", &cost);
+                (
+                    self.raise_ai_limit,
+                    text,
+                    self.raise_yes,
+                    self.keep_as_it_is,
+                )
+            }
+            Question::RaiseAiTokens { address, limit } => {
+                let text = match limit {
+                    Some(limit) => self
+                        .raise_ai_tokens_text
+                        .replace("{{tokens}}", &grouped(*limit)),
+                    None => self.raise_ai_no_limit_text,
+                };
+                let text = text.replace("{{address}}", address);
+                (
+                    self.raise_ai_limit,
+                    text,
+                    self.raise_yes,
+                    self.keep_as_it_is,
+                )
+            }
+            Question::PassAiLimit { tokens, cost } => {
+                let text = match cost {
+                    Some(cost) => {
+                        let cost = dollars(*cost, &self.decimal_point);
+                        self.pass_ai_limit_cost.replace("{{cost}}", &cost)
+                    }
+                    None => self
+                        .pass_ai_limit_tokens
+                        .replace("{{tokens}}", &grouped(*tokens)),
+                };
+                (self.pass_ai_limit, text, self.pass_yes, self.keep_as_it_is)
+            }
         };
         Shown {
             title,
@@ -183,6 +331,74 @@ impl Texts {
             other_no,
         }
     }
+}
+
+impl Texts {
+    /// Who gets the articles, with the names of others each on a line of its own after our sentences.
+    fn reader(&self, text: &str, reader: &Reader) -> String {
+        let count = |one: &str, other: &str, count: usize| match count {
+            1 => one.to_owned(),
+            _ => other.replace("{{count}}", &count.to_string()),
+        };
+        let mut text = text.replace("{{address}}", &reader.address);
+        text += &format!("\n\n{}\n", self.ai_model);
+        text += &match &reader.model {
+            Some(model) => line(model),
+            None => self.ai_model_auto.clone(),
+        };
+        let feeds = &reader.private_feeds;
+        if !feeds.is_empty() {
+            text += &format!("\n\n{}", self.ai_private_feeds);
+            for name in feeds.iter().take(MAX_FEEDS) {
+                text += &format!("\n{}", line(name));
+            }
+            if let more @ 1.. = feeds.len().saturating_sub(MAX_FEEDS) {
+                let more = count(&self.ai_more_one, &self.ai_more_other, more);
+                text += &format!("\n{more}");
+            }
+        }
+        if reader.left_out > 0 {
+            let left_out = count(
+                &self.ai_left_out_one,
+                &self.ai_left_out_other,
+                reader.left_out,
+            );
+            text += &format!("\n\n{left_out}");
+        }
+        text
+    }
+}
+
+/// A name that others chose, as a line of its own. It cannot begin a new line, hide a part or turn the text around, and
+/// the mark in front shows that it is no sentence of ours.
+fn line(name: &str) -> String {
+    let Some(mut shown) = plain(name, MAX_NAME + 1) else {
+        return "• …".to_owned();
+    };
+    if let Some((end, _)) = shown.char_indices().nth(MAX_NAME) {
+        shown.truncate(end);
+        shown.push('…');
+    }
+    format!("• “{shown}”")
+}
+
+/// Billionths of a dollar with two decimals, never less than they are.
+fn dollars(billionths: u64, point: &str) -> String {
+    let cents = billionths.div_ceil(10_000_000);
+    format!("{}{point}{:02}", grouped(cents / 100), cents % 100)
+}
+
+/// A number whose thousands stand apart. A thin space is read the same in every language.
+fn grouped(number: u64) -> String {
+    let digits = number.to_string();
+    let mut shown = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            shown.push('\u{202f}');
+        }
+        shown.push(digit);
+    }
+    shown
 }
 
 impl<R: Runtime> Native<R> {

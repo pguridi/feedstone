@@ -1,5 +1,6 @@
 //! The feedstone app: a window, and the short list of commands it may call.
 
+mod ai;
 #[cfg(target_os = "macos")]
 mod alert;
 mod api;
@@ -38,7 +39,7 @@ mod window;
 pub use backend::{Browser, Options, open_in_browser};
 #[cfg(target_os = "macos")]
 pub use dialogs::alert_of;
-pub use dialogs::{Dialogs, Question};
+pub use dialogs::{Dialogs, Question, Reader};
 pub use lock::take as take_lock;
 #[cfg(target_os = "macos")]
 pub use login::LaunchAgent;
@@ -202,6 +203,16 @@ pub fn build_as<R: Runtime>(
             commands::sync_status,
             commands::connect_server,
             commands::disconnect_server,
+            commands::ai_status,
+            commands::connect_ai,
+            commands::disconnect_ai,
+            commands::ai_models,
+            commands::test_ai,
+            commands::retry_ai,
+            commands::choose_ai_model,
+            commands::set_ai_automatic,
+            commands::set_ai_limit,
+            commands::set_feed_ai,
         ])
         .build(context)?;
     #[cfg(target_os = "macos")]
@@ -243,7 +254,7 @@ fn apply<R: Runtime>(app: &AppHandle<R>, settings: &Settings) {
 pub fn catch_up<R: Runtime>(app: &AppHandle<R>) {
     if let Ok(backend) = backend(app) {
         backend.catch_up();
-        backend.clean_up_passwords();
+        backend.clean_up_secrets();
     }
 }
 

@@ -10,16 +10,26 @@ use std::{
 };
 
 use feedstone_core::{
+    ai::{
+        self,
+        gate::{Clock, Gate},
+    },
     fetch::{Fetcher, is_web},
     images::{Image, Images},
     media::{Item, Key, Media},
     pictures::{FileKey, Pictures},
     pipeline::{Pace, Refresher, load_full, needs_page},
     sources::Sources,
-    store::{Article, CardPictures, ContentSource, ListId, RemovedFolder, Store, StoreError},
+    store::{
+        Article, CardPictures, ContentSource, ListId, RemovedFolder, Store, StoreError, ai::Moment,
+    },
     sync::connect::Connections,
 };
-use jiff::{Timestamp, civil::Date, tz::TimeZone};
+use jiff::{
+    Timestamp,
+    civil::{Date, Time},
+    tz::TimeZone,
+};
 use tauri::{
     AppHandle, Manager, Runtime,
     async_runtime::{spawn, spawn_blocking},
@@ -209,8 +219,9 @@ pub struct Backend {
     pub(crate) dialogs: Patient,
     pub(crate) secrets: SecretStore,
     pub(crate) sync: Arc<Connections>,
-    /// For deleting passwords, which can make macOS ask.
-    pub(crate) deleting: Rest,
+    pub(crate) ai: Arc<ai::connect::Connections>,
+    /// For deleting passwords and keys, and for reading keys again: macOS can ask each time.
+    pub(crate) touching_secrets: Rest,
     /// Held while a dialog is open.
     pub(crate) asking: tokio::sync::Mutex<()>,
     pub(crate) catch_up: Mutex<CatchUp>,
@@ -262,12 +273,14 @@ impl Backend {
             fetcher.clone(),
             pace.clone(),
         );
+        let gate = Arc::new(Gate::new(store.clone(), Box::new(LocalClock)));
         Backend {
             pictures: Arc::new(pictures),
             refresher: Refresher::new(store.clone(), fetcher.clone(), sources, pace.clone()),
             images: Images::new(folder.join("images"), store.clone(), fetcher.clone()),
             sync: Arc::new(Connections::new(store.clone())),
-            deleting: Rest::default(),
+            ai: Arc::new(ai::connect::Connections::new(store.clone(), gate)),
+            touching_secrets: Rest::default(),
             store,
             fetcher,
             pace,
@@ -675,6 +688,28 @@ fn web_link(link: &str) -> Result<Url, ErrorCode> {
 /// The day where the user is.
 pub fn local_day(now: Timestamp) -> Date {
     TimeZone::system().to_datetime(now).date()
+}
+
+/// The clock where the user is, for the limits of the AI.
+struct LocalClock;
+
+impl Clock for LocalClock {
+    fn moment(&self) -> Moment {
+        let now = Timestamp::now();
+        Moment {
+            now,
+            today: local_day(now),
+        }
+    }
+
+    fn start_of(&self, day: Date) -> Timestamp {
+        let start = day.to_datetime(Time::midnight());
+        // Where the clock jumps at midnight, the first moment after it. Out of reach is only the end of time.
+        let start = TimeZone::system()
+            .to_ambiguous_timestamp(start)
+            .compatible();
+        start.unwrap_or(Timestamp::MAX)
+    }
 }
 
 /// Opens an address in the user's browser or mail app. The address is passed to the system as it

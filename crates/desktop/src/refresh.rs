@@ -62,6 +62,8 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
                     // Those whose files are gone, and what had to wait for another day.
                     backend.fetch_pictures();
                 }
+                // On its own, because a provider may take long to answer.
+                spawn(async move { backend.look_for_gone_models().await });
             }
             while !waking.wait(&System, || backend(&app)).await {}
         }
