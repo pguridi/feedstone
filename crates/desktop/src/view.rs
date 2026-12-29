@@ -187,6 +187,19 @@ impl ArticleView {
             history: article.history.into(),
         }
     }
+
+    /// An earlier text, or one that waits, of an article that shows another one. Sound belongs to the entry
+    /// of now, so the files of the old blocks cannot be played.
+    pub fn of_version(version: Article, id: Uuid, shown: &Article) -> Self {
+        ArticleView {
+            version: Some(id.to_string()),
+            // What `open_original` opens. The link of the old entry can be the address of its episode, and
+            // nobody knows that one any more.
+            url: original(shown).map(Url::to_string),
+            media: vec![],
+            ..ArticleView::new(version, 0, None)
+        }
+    }
 }
 
 impl From<store::History> for ArticleHistory {
@@ -733,6 +746,8 @@ mod tests {
             // Never its address.
             "episode": { "hash": "d68f8312", "seconds": 3723, "position": 754 },
             "media": [],
+            "version": null,
+            "history": { "count": 0, "updatedAt": null, "compareWith": null, "waiting": null },
             "icon": "0a".repeat(32),
         });
         assert_eq!(shown, expected);

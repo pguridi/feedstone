@@ -1126,3 +1126,107 @@ fn a_list_reads_no_versions() {
     assert_eq!(t.store.latest(9).unwrap(), card);
     assert_eq!(t.text(id), "Two lamps.");
 }
+
+/// It is a fact about that text. The article itself was opened for another one, or never.
+#[test]
+fn a_version_that_was_opened_is_read() {
+    let t = TestStore::new();
+    let feed = t.feed("news");
+    let id = t.created(entry(feed, "One lamp."));
+    for text in ["Two lamps.", "Three lamps.", "Four lamps."] {
+        t.save(entry(feed, text));
+    }
+    let version = |text: &str| {
+        let kept = t.store.kept_versions(id).unwrap();
+        let found = kept.iter().find(|one| plain_text(&one.blocks) == text);
+        found.unwrap().id
+    };
+    let read = || {
+        let read = t.versions(id).into_iter().filter(|one| one.is_read);
+        read.map(|one| one.id).collect::<Vec<_>>()
+    };
+    let (two, three) = (version("Two lamps."), version("Three lamps."));
+    assert_eq!(t.article(id).history.compare_with, Some(three));
+    t.store.mark_version_read(id, two).unwrap();
+    assert_eq!(read(), [Some(two)]);
+    assert_eq!(t.article(id).history.compare_with, Some(two));
+    assert!(!t.store.latest(9).unwrap()[0].read);
+    // The last one that was read, and twice is no error.
+    t.store.mark_version_read(id, three).unwrap();
+    t.store.mark_version_read(id, two).unwrap();
+    assert_eq!(read(), [Some(three), Some(two)]);
+    assert_eq!(t.article(id).history.compare_with, Some(two));
+
+    // Only what `version` gives.
+    let other = t.created(NewItem {
+        link: None,
+        ..item(feed, "other")
+    });
+    is_not_found(t.store.mark_version_read(other, two));
+    is_not_found(t.store.mark_version_read(id, Uuid::now_v7()));
+    is_not_found(t.store.mark_version_read(Uuid::now_v7(), two));
+}
+
+#[test]
+fn a_version_that_was_read_keeps_what_was_saved() {
+    let t = TestStore::new();
+    let feed = t.feed("news");
+    let id = t.created(entry(feed, "One lamp."));
+    t.store.set_saved(id, true).unwrap();
+    t.save(entry(feed, "Two lamps."));
+    t.store.show_newest(id).unwrap();
+    let version = t.versions(id).into_iter().find_map(|one| one.id).unwrap();
+    t.store.mark_version_read(id, version).unwrap();
+    let old = t.versions(id).pop().unwrap();
+    assert!(old.id == Some(version) && old.is_read && old.is_saved);
+}
+
+/// The reader shows a page under the title of its feed when that is the better one. Between two texts of the
+/// page, that is no change.
+#[test]
+fn texts_are_compared_with_the_titles_of_their_own_source() {
+    let t = TestStore::new();
+    let feed = t.feed("news");
+    let id = t.created(titled("The vote", excerpt(feed, "The council voted.")));
+    let load = |text: &str| {
+        let version = t.article(id).feed_version;
+        let mut page = NewPage {
+            final_url: url(STORY),
+            blocks: paragraph(text.into()),
+            text: text.into(),
+            ..common::page(version)
+        };
+        page.metadata.title = sourced("The vote | News".into(), Origin::Markup);
+        t.store.save_page(id, page).unwrap();
+    };
+    load(&long("Nine to four."));
+    t.save(titled(
+        "The vote",
+        excerpt(feed, "The council voted again."),
+    ));
+    load(&long("Nine to five."));
+    assert_eq!(t.article(id).metadata.title.unwrap().value, "The vote");
+    let old = t.article(id).history.compare_with;
+    let [old, new] = t.store.texts_to_compare(id, [old, None]).unwrap();
+    assert_eq!(old.title.as_deref(), Some("The vote | News"));
+    assert_eq!(old.title, new.title);
+    assert_eq!(plain_text(&old.blocks), long("Nine to four."));
+    assert_eq!(plain_text(&new.blocks), long("Nine to five."));
+}
+
+#[test]
+fn only_texts_of_the_history_are_compared() {
+    let t = TestStore::new();
+    let feed = t.feed("news");
+    let id = t.created(entry(feed, "One lamp."));
+    t.save(entry(feed, "Two lamps."));
+    let other = t.created(NewItem {
+        link: None,
+        ..item(feed, "other")
+    });
+    let version = t.article(id).history.compare_with;
+    assert!(t.store.texts_to_compare(id, [version, None]).is_ok());
+    is_not_found(t.store.texts_to_compare(other, [version, None]));
+    is_not_found(t.store.texts_to_compare(id, [None, Some(Uuid::now_v7())]));
+    is_not_found(t.store.texts_to_compare(Uuid::now_v7(), [None, None]));
+}

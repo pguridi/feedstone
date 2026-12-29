@@ -36,6 +36,7 @@ use crate::{
     refresh::Clicks,
     replace::{Looks, Replacing},
     updates::UpdateOptions,
+    versions::Comparing,
     view::{Addresses, discussion, original},
     window,
 };
@@ -201,6 +202,7 @@ pub struct Backend {
     pub(crate) clicks: Mutex<Clicks>,
     pub(crate) looks: Looks<&'static str, Vec<LookEntry>>,
     pub(crate) replacing: Replacing,
+    pub(crate) comparing: Comparing,
     /// Why the page of an article could not be loaded, or `None` while it loads. Without the pages
     /// that arrived.
     pages: Mutex<HashMap<Uuid, Option<PageError>>>,
@@ -233,6 +235,7 @@ impl Backend {
             clicks: Mutex::new(Clicks::new(refresh_wait)),
             looks: Looks::default(),
             replacing: Replacing::default(),
+            comparing: Comparing::default(),
             pages: Mutex::default(),
         }
     }
@@ -437,9 +440,15 @@ impl Backend {
     }
 
     /// Opens the link at a position in `ArticleView::links`, but only if it still is `url`: the
-    /// article may have changed since the UI got it.
-    pub fn open_link(&self, article: &str, number: usize, url: &str) -> Result<(), ErrorCode> {
-        let article = self.article(article)?;
+    /// article may have changed since the UI got it. `version` is `ArticleView::version`.
+    pub fn open_link(
+        &self,
+        article: &str,
+        version: Option<&str>,
+        number: usize,
+        url: &str,
+    ) -> Result<(), ErrorCode> {
+        let article = text_of(&self.store, parse_id(article)?, parse_optional_id(version)?)?;
         let links = Addresses::of(&article).links;
         self.open_same(links.get(number).copied(), url)
     }
@@ -465,12 +474,12 @@ impl Backend {
         self.open(original(&article).ok_or(ErrorCode::NotFound)?)
     }
 
-    fn article(&self, id: &str) -> Result<Article, ErrorCode> {
+    pub(crate) fn article(&self, id: &str) -> Result<Article, ErrorCode> {
         self.stored(parse_id(id)?)
     }
 
     fn stored(&self, id: Uuid) -> Result<Article, ErrorCode> {
-        self.store.article(id)?.ok_or(ErrorCode::NotFound)
+        text_of(&self.store, id, None)
     }
 
     fn open(&self, url: &Url) -> Result<(), ErrorCode> {
@@ -478,11 +487,18 @@ impl Backend {
     }
 
     /// The image at a position in `ArticleView::images`, but only if its address still has this hash.
-    pub async fn image(&self, article: Uuid, number: usize, hash: u32) -> Option<Image> {
+    /// `version` is `ArticleView::version`.
+    pub async fn image(
+        &self,
+        article: Uuid,
+        version: Option<Uuid>,
+        number: usize,
+        hash: u32,
+    ) -> Option<Image> {
         let store = self.store.clone();
         // The store blocks.
         let src = spawn_blocking(move || {
-            let article = store.article(article).ok()??;
+            let article = text_of(&store, article, version).ok()?;
             let images = Addresses::of(&article).images;
             let src = images.get(number).copied();
             src.filter(|src| hash_of(src.as_str()) == hash).cloned()
@@ -514,6 +530,14 @@ impl Backend {
             false => None,
         };
         Some((url.clone(), allowed))
+    }
+}
+
+/// The text that `ArticleView::version` names. `None` is the shown one.
+fn text_of(store: &Store, article: Uuid, version: Option<Uuid>) -> Result<Article, ErrorCode> {
+    match version {
+        Some(version) => Ok(store.version(article, version)?),
+        None => store.article(article)?.ok_or(ErrorCode::NotFound),
     }
 }
 

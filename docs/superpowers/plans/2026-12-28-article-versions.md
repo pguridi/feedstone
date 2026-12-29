@@ -336,7 +336,7 @@ impl Store {
 
 ```ts
 articleVersions(article: string): VersionInfo[]
-openVersion(article: string, version: string): Article
+openVersion(article: string, version: string): ArticleView
 compareVersions(article: string, from: string | null, to: string | null): Comparison // null: the shown one
 showNewest(article: string): void
 // openLink and the address of a picture get an optional version.
@@ -447,14 +447,25 @@ For Tasks 5 and 6:
 
 ### Task 5: Commands
 
-**Files:** `crates/desktop/src/{backend,commands}.rs`, the generated types.
+**Files:** `crates/desktop/src/{backend,commands,images,versions,view}.rs`, `store/versions.rs`, the generated types, `ui/src/api`.
 
-- [ ] Failing tests: `a_version_of_another_article_is_not_found`, `a_version_of_another_site_is_not_found`, `links_of_an_old_version_open`, `pictures_of_an_old_version_load_only_when_it_is_open`, `a_link_that_is_in_no_version_is_refused`, `comparing_does_not_hold_the_store`.
-- [ ] The list and `History` read the rows without `content`. `Store::kept_versions` unpacks every text at once, up to 200 MB each, so it is only for tests.
-- [ ] The four commands. `compareVersions` reads under the lock and compares on a blocking thread. A second call stops waiting for the first one.
-- [ ] The types of `changes.rs` have no `Serialize` and no `ts` yet.
-- [ ] `openVersion` marks the version as read. It does not mark the article.
-- [ ] `UPDATE_TYPES=1`, `simplify`, tests, commit: `feat: commands for the versions of an article`
+- [x] Failing tests: `a_version_of_another_article_is_not_found`, `a_version_of_another_site_is_not_found`, `links_of_an_old_version_open`, `pictures_of_an_old_version_load_only_when_it_is_open`, `a_link_that_is_in_no_version_is_refused`, `comparing_does_not_hold_the_store`.
+- [x] The list and `History` read the rows without `content`. `Store::kept_versions` unpacks every text at once, up to 200 MB each, so it is only for tests.
+- [x] The four commands. `compareVersions` reads under the lock and compares on a blocking thread. A second call stops waiting for the first one.
+- [x] The types of `changes.rs` have `Serialize` and `ts`.
+- [x] `openVersion` marks the version as read. It does not mark the article.
+- [x] `UPDATE_TYPES=1`, `simplify`, tests, commit: `feat: commands for the versions of an article`
+
+What was found while building it, also for Task 6:
+
+- `ArticleView` has `history`, and `version`: the ID of an old version, or `null` for what the article shows. Pass it to `openLink` and `imageAddress`, or a link is refused and a picture stays empty.
+- **`url` of an old version is that of the article now,** and so is what "Open original" opens. Some feeds give the address of the episode as that of the page, with a token. Once it changed, nobody can tell that the old link was one.
+- An old version has no sound: `episode` is `null` and `media` is empty, also when its text has blocks with sound.
+- **Two texts are compared as their sources gave them** (`Store::texts_to_compare`). The reader can show a page under the title of its feed, and an earlier text of that page then seemed to have another title.
+- One comparison runs at a time, and only the last call waits. An earlier one answers `unknown` at once, so the reader must not show that as an error. One that runs goes on to its end, because nothing can stop it, and the next one begins then.
+- To open a version makes it the last one that was read, so "See what changed" compares with it from then on.
+- Nothing asks for a picture of an old version but the reader that shows it. It is then kept like any other: 30 days, or as long as the article is saved.
+- `versionedArticles` in `ui/src/api/sample-versions.ts` has an article for each case. They are in the browser, but not in `createSampleApi()` without arguments, because one of them is saved.
 
 ### Task 6: The reader
 

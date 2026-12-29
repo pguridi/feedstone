@@ -84,6 +84,25 @@ fn the_commands_of_feeds_and_folders_answer_with_data_or_a_code() {
     let feed = json!({ "type": "feed", "id": id });
     let not_found = || Err(json!("not_found"));
     for (command, args, expected) in [
+        ("article_versions", json!({ "id": id }), not_found()),
+        ("article_versions", json!({ "id": "../x" }), not_found()),
+        (
+            "open_version",
+            json!({ "id": id, "version": id }),
+            not_found(),
+        ),
+        (
+            "compare_versions",
+            json!({ "id": id, "from": null, "to": null }),
+            not_found(),
+        ),
+        (
+            "compare_versions",
+            json!({ "id": id, "from": "../x", "to": null }),
+            not_found(),
+        ),
+        ("show_newest", json!({ "id": id }), not_found()),
+        ("show_newest", json!({ "id": "../x" }), not_found()),
         ("find_podcasts", json!({ "text": " " }), Ok(json!([]))),
         // No ID of the catalogue is a UUID, and none of these is one of the catalogue.
         ("follow_catalogue", json!({ "ids": [] }), Ok(json!(0))),
