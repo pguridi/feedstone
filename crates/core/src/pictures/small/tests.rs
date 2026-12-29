@@ -390,6 +390,26 @@ fn a_thin_drawing_keeps_the_ground_it_can_be_seen_on() {
     }
 }
 
+/// As thin as a black one may be, also when it was made smaller.
+#[test]
+fn a_thin_white_drawing_gets_a_dark_ground() {
+    for (side, thickness) in [(64, 1), (512, 4)] {
+        let (middle, quarter) = (side / 2, side / 4);
+        let line = draw(side, side, |x, y| {
+            let is_long = (quarter..3 * quarter).contains(&x);
+            match is_long && (middle..middle + thickness).contains(&y) {
+                true => [255; 4],
+                false => CLEAR,
+            }
+        });
+        let made = icon_of(&png(&line));
+        let ground = made.get_pixel(2, 2).0;
+        assert_eq!(ground, DARK.0, "{side}");
+        let brightest = made.pixels().map(|pixel| pixel[0]).max();
+        assert!(brightest >= Some(DARK[0] + 40), "{side}: {brightest:?}");
+    }
+}
+
 /// Most of it could not be seen otherwise.
 #[test]
 fn a_white_drawing_with_a_little_colour_gets_a_dark_ground() {

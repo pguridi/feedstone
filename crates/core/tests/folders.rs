@@ -354,6 +354,62 @@ fn a_stopped_feed_that_is_followed_again_starts_anew() {
     }
 }
 
+/// Its address may have another owner by now, and the icon is that of the site.
+#[test]
+fn a_stopped_feed_that_is_followed_again_keeps_only_a_site_that_is_named_now() {
+    let site = |name: &str| url(&format!("https://{name}.example/"));
+    let (old, new) = (site("old"), site("new"));
+    for is_stopped in [true, false] {
+        for is_removed in [true, false] {
+            for is_import in [true, false] {
+                for named in [None, Some(&new)] {
+                    let t = TestStore::new();
+                    let link = url("https://a.example/feed");
+                    let feed = t.store.add_feed(&link, "a", Some(&old)).unwrap();
+                    if is_stopped {
+                        stop(&t, feed);
+                    } else {
+                        // Only a pause.
+                        let paused = FetchState {
+                            failures: 3,
+                            last_error: Some(FeedError::Server),
+                            paused_until: Some(Timestamp::now() + Duration::from_secs(9_000)),
+                            ..FetchState::default()
+                        };
+                        t.store.set_fetch_state(feed, &paused).unwrap();
+                    }
+                    if is_removed {
+                        t.store.remove_feed(feed).unwrap();
+                    }
+                    if is_import {
+                        let line = Outline::Feed(NewFeed {
+                            url: link,
+                            name: None,
+                            site: named.cloned(),
+                        });
+                        t.store.add_outlines(&[line]).unwrap();
+                    } else {
+                        t.store.add_feed(&link, "a", named).unwrap();
+                    }
+                    let expected = if is_stopped {
+                        named
+                    } else if is_import {
+                        // It changes nothing that is known and may still be right.
+                        Some(&old)
+                    } else {
+                        named.or(Some(&old))
+                    };
+                    assert_eq!(
+                        t.info(feed).site.as_ref(),
+                        expected,
+                        "stopped {is_stopped}, removed {is_removed}, import {is_import}, {named:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn undo_brings_a_stopped_feed_back_as_it_was() {
     let t = library();
