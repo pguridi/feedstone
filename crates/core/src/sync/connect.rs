@@ -120,6 +120,9 @@ pub enum SyncError {
     /// Nothing is asked until the user acts. The store knows why.
     #[error("waits for the user")]
     Stopped,
+    /// The user has not chosen yet what the first sync does.
+    #[error("the first sync is not chosen")]
+    NotChosen,
     #[error(transparent)]
     Server(#[from] ServerError),
     #[error(transparent)]
@@ -260,7 +263,25 @@ impl Connections {
     /// What a sync asks the server with. It asks nobody itself. The password is read only once for each
     /// connection and start of the app, because each time can open a question of the system.
     pub fn open(&self, secrets: &dyn Secrets) -> Result<Session, SyncError> {
-        let server = self.waiting_for_nobody()?;
+        let server = self.store.server()?.ok_or(SyncError::NotConnected)?;
+        match server.waits() {
+            None => self.session(secrets, server),
+            Some(_) => Err(SyncError::Stopped),
+        }
+    }
+
+    /// Like `open`, for the choice of the first sync. It asks also when another program answers there now, and
+    /// as that one, because this choice is how the user goes on with it.
+    pub fn open_to_choose(&self, secrets: &dyn Secrets) -> Result<Session, SyncError> {
+        let mut server = self.store.server()?.ok_or(SyncError::NotConnected)?;
+        if server.stopped.is_some() {
+            return Err(SyncError::Stopped);
+        }
+        server.kind = server.new_kind.unwrap_or(server.kind);
+        self.session(secrets, server)
+    }
+
+    fn session(&self, secrets: &dyn Secrets, server: Server) -> Result<Session, SyncError> {
         let known = lock(&self.fetcher).clone();
         let known = known.filter(|known| known.id == server.id && known.kind == server.kind);
         if let Some(known) = known {
@@ -296,23 +317,16 @@ impl Connections {
         *kept = Some(session.clone());
         Ok(session)
     }
-
-    fn waiting_for_nobody(&self) -> Result<Server, SyncError> {
-        let server = self.store.server()?.ok_or(SyncError::NotConnected)?;
-        match server.waits() {
-            None => Ok(server),
-            Some(_) => Err(SyncError::Stopped),
-        }
-    }
 }
 
 /// Asks the server for a sync. It has no `Debug`, because it holds the login.
 #[derive(Clone)]
 pub struct Session {
-    id: Uuid,
+    /// The `Server::id` with which it began.
+    pub id: Uuid,
     pub kind: Kind,
     fetcher: Arc<ServerFetcher>,
-    store: Arc<Store>,
+    pub(super) store: Arc<Store>,
 }
 
 impl Session {

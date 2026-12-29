@@ -90,6 +90,11 @@ test("inside Tauri each method calls its own command, and no permission is left 
     syncStatus: () => api.syncStatus(),
     connectServer: () => api.connectServer("https://rss.example/", "ana", "made up"),
     disconnectServer: () => api.disconnectServer(),
+    compareServer: () => api.compareServer(),
+    chooseFirstSync: () => api.chooseFirstSync("s", "both", 3),
+    serverFeeds: () => api.serverFeeds(),
+    answerGoneFeeds: () => api.answerGoneFeeds("s", ["f"], true),
+    answerNewFeeds: () => api.answerNewFeeds("s", ["w"], false),
   };
   for (const call of Object.values(methods)) await call();
 
@@ -158,6 +163,11 @@ test("inside Tauri each method calls its own command, and no permission is left 
     ["sync_status", {}],
     ["connect_server", { address: "https://rss.example/", name: "ana", password: "made up" }],
     ["disconnect_server", {}],
+    ["compare_server", {}],
+    ["choose_first_sync", { connection: "s", choice: "both", seen: 3 }],
+    ["server_feeds", {}],
+    ["answer_gone_feeds", { connection: "s", ids: ["f"], remove: true }],
+    ["answer_new_feeds", { connection: "s", ids: ["w"], letIn: false }],
   ]);
   const used = calls.map(([command]) => `allow-${command.replaceAll("_", "-")}`);
   const events = ["core:event:allow-listen", "core:event:allow-unlisten"];

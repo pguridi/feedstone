@@ -17,23 +17,23 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::common::{TestFolder, TestStore};
 
-const FRESHRSS: &str = include_str!("freshrss/login.txt");
-const MINIFLUX: &str = include_str!("miniflux/login.txt");
-const LOGIN: &str = "/accounts/ClientLogin";
-const FEEDS: &str = "/reader/api/0/subscription/list";
-const PASSWORD: &str = "hunter2-correct";
+pub(super) const FRESHRSS: &str = include_str!("freshrss/login.txt");
+pub(super) const MINIFLUX: &str = include_str!("miniflux/login.txt");
+pub(super) const LOGIN: &str = "/accounts/ClientLogin";
+pub(super) const FEEDS: &str = "/reader/api/0/subscription/list";
+pub(super) const PASSWORD: &str = "hunter2-correct";
 
 /// The app with its data and secrets. `start` is what it does when it starts.
-struct App {
+pub(super) struct App {
     // Before the folder, because Windows removes no open file.
-    connections: Arc<Connections>,
-    store: Arc<Store>,
-    secrets: Arc<InMemory>,
+    pub connections: Arc<Connections>,
+    pub store: Arc<Store>,
+    pub secrets: Arc<InMemory>,
     folder: TestFolder,
 }
 
 impl App {
-    fn new() -> App {
+    pub fn new() -> App {
         let TestStore { store, folder } = TestStore::new();
         App::on(store, folder, Arc::default())
     }
@@ -50,7 +50,7 @@ impl App {
     }
 
     /// Ends the app without a word, as a crash does, and starts it again.
-    fn restart(self) -> App {
+    pub fn restart(self) -> App {
         let App {
             folder, secrets, ..
         } = self;
@@ -60,7 +60,7 @@ impl App {
         app
     }
 
-    async fn connect(&self, address: &str, password: &str) -> Result<(), ConnectError> {
+    pub async fn connect(&self, address: &str, password: &str) -> Result<(), ConnectError> {
         let tried = self.tried(address, password).await.unwrap();
         self.connections.keep(&*self.secrets, tried)
     }
@@ -69,7 +69,7 @@ impl App {
         self.connections.try_login(login(address, password)?).await
     }
 
-    fn server(&self) -> Option<Server> {
+    pub fn server(&self) -> Option<Server> {
         self.store.server().unwrap()
     }
 
@@ -104,7 +104,7 @@ impl App {
     }
 
     /// The database as another program sees it.
-    fn sql(&self) -> rusqlite::Connection {
+    pub fn sql(&self) -> rusqlite::Connection {
         rusqlite::Connection::open(self.folder.join("test.db")).unwrap()
     }
 
@@ -119,7 +119,7 @@ impl App {
         self.count("SELECT count(*) FROM server_feed")
     }
 
-    fn count(&self, sql: &str) -> u32 {
+    pub fn count(&self, sql: &str) -> u32 {
         self.sql().query_row(sql, [], |row| row.get(0)).unwrap()
     }
 }

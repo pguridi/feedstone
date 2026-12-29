@@ -419,7 +419,12 @@ name: string,
 /**
  * Why nothing is synced until the user acts. `null` when nothing is wrong.
  */
-waits: "no_password" | "no_access" | "refused" | "other_kind" | null, } | null, 
+waits: "no_password" | "no_access" | "refused" | "other_kind" | null, 
+/**
+ * The user has yet to choose what the first sync does, or has to choose anew. Until then no feed and no mark
+ * goes in either direction.
+ */
+needsChoice: boolean, } | null, 
 /**
  * The password of a server that was disconnected may still be stored. It is deleted at the next start.
  */
@@ -427,7 +432,76 @@ passwordLeft: boolean, };
 
 export type Connecting = { "type": "connected" } | { "type": "suggestion", address: string, };
 
-export type SyncError = ErrorCode | "needs_https" | "wrong_login" | "unknown_server" | "moved" | "no_access" | "no_secret_store";
+export type FirstSync = { 
+/**
+ * To give to `chooseFirstSync`, so that the choice counts only for this server and login.
+ */
+connection: string, 
+/**
+ * How many feeds the user follows, and how many the server has.
+ */
+here: number, there: number, 
+/**
+ * How many of ours the server has.
+ */
+shared: number, 
+/**
+ * How many come from the server with either choice. Give it to `chooseFirstSync` too.
+ */
+new: number, 
+/**
+ * The IDs of our feeds that "Bring both together" sends to the server. The screen lists them.
+ */
+toSend: Array<string>, 
+/**
+ * Those that it sends later, once they have answered.
+ */
+unanswered: Array<string>, 
+/**
+ * How many of ours the server never gets, because they are private or at home.
+ */
+leftOut: number, };
+
+export type FirstChoice = "both" | "take";
+
+export type TakenFeeds = { 
+/**
+ * How many feeds the user follows since then.
+ */
+added: number, 
+/**
+ * How many wait for the user: see `ServerFeeds`.
+ */
+waiting: number, };
+
+export type ServerFeeds = { 
+/**
+ * To give back with each answer.
+ */
+connection: string, 
+/**
+ * The IDs of our feeds that are no longer on the server. They stay until the user answers.
+ */
+gone: Array<string>, 
+/**
+ * Feeds that are only on the server, because more than 100 new ones came in 7 days.
+ */
+waiting: Array<{ id: string, 
+/**
+ * All that is shown of its address, which can hold a token.
+ */
+host: string, }>, 
+/**
+ * Those of ours that became private, or are at home, after the server knew them. They can only be removed
+ * there.
+ */
+knownPrivate: Array<string>, 
+/**
+ * Those of ours that the server did not take, however often they were sent. They stay only here.
+ */
+notTaken: Array<string>, };
+
+export type SyncError = ErrorCode | "needs_https" | "wrong_login" | "unknown_server" | "moved" | "no_access" | "no_secret_store" | "not_connected" | "waits";
 
 export type UpdateInfo = { version: string, channel: "stable" | "dev" | "local", 
 /**

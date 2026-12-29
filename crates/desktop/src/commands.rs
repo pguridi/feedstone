@@ -17,9 +17,9 @@ use uuid::Uuid;
 use crate::{
     api::{
         ArticleView, CardPictures, Catalogue, Connecting, DoneAll, ErrorCode, ExportReport,
-        FeedInfo, Home, ImportReport, ListId, ListPage, LookEntry, Page, Podcast, Replaced,
-        Replacement, SearchPage, SyncError, SyncStatus, TreeNode, Unread, UpdateError, UpdateInfo,
-        VersionInfo,
+        FeedInfo, FirstChoice, FirstSync, Home, ImportReport, ListId, ListPage, LookEntry, Page,
+        Podcast, Replaced, Replacement, SearchPage, ServerFeeds, SyncError, SyncStatus, TakenFeeds,
+        TreeNode, Unread, UpdateError, UpdateInfo, VersionInfo,
     },
     backend::{Backend, Connection, backend, local_day, parse_id, parse_list, parse_optional_id},
     changes::{self, News},
@@ -446,6 +446,47 @@ pub async fn connect_server<R: Runtime>(
 #[tauri::command]
 pub async fn disconnect_server<R: Runtime>(app: AppHandle<R>) -> Result<(), SyncError> {
     with_sync(&app)?.disconnect_server().await
+}
+
+#[tauri::command]
+pub async fn compare_server<R: Runtime>(app: AppHandle<R>) -> Result<FirstSync, SyncError> {
+    with_sync(&app)?.compare_server().await
+}
+
+#[tauri::command]
+pub async fn choose_first_sync<R: Runtime>(
+    app: AppHandle<R>,
+    connection: String,
+    choice: FirstChoice,
+    seen: u32,
+) -> Result<TakenFeeds, SyncError> {
+    let backend = with_sync(&app)?;
+    backend.choose_first_sync(&connection, choice, seen).await
+}
+
+#[tauri::command(async)]
+pub fn server_feeds<R: Runtime>(app: AppHandle<R>) -> Result<Option<ServerFeeds>, SyncError> {
+    with_sync(&app)?.server_feeds()
+}
+
+#[tauri::command(async)]
+pub fn answer_gone_feeds<R: Runtime>(
+    app: AppHandle<R>,
+    connection: String,
+    ids: Vec<String>,
+    remove: bool,
+) -> Result<u32, SyncError> {
+    with_sync(&app)?.answer_gone_feeds(&connection, &known_ids(&ids), remove)
+}
+
+#[tauri::command(async)]
+pub fn answer_new_feeds<R: Runtime>(
+    app: AppHandle<R>,
+    connection: String,
+    ids: Vec<String>,
+    let_in: bool,
+) -> Result<u32, SyncError> {
+    with_sync(&app)?.answer_new_feeds(&connection, &ids, let_in)
 }
 
 /// What these cards show now, without loading a list again. An ID that names none is left out.

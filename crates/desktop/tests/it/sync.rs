@@ -168,7 +168,8 @@ fn a_server_is_connected_and_disconnected() {
     app.assert_nothing(&uri);
     assert_eq!(app.connect(&uri), connected());
     let shown = json!({
-        "server": { "kind": "freshrss", "address": format!("{uri}/"), "name": "ana", "waits": null },
+        "server": { "kind": "freshrss", "address": format!("{uri}/"), "name": "ana", "waits": null,
+            "needsChoice": true },
         "passwordLeft": false,
     });
     assert_eq!(app.status(), shown);
@@ -371,6 +372,151 @@ fn after_a_refused_delete_macos_is_left_alone_for_a_while() {
     assert_eq!(app.password(&server.uri()), None);
 }
 
+/// The Keychain works again, as the new password shows, so the user need not wait to disconnect.
+#[test]
+fn after_connecting_the_pause_of_a_refused_delete_is_over() {
+    let (app, server) = (Synced::new(), freshrss());
+    app.connect(&server.uri()).unwrap();
+    app.secrets.fail(Some(SecretError::Denied));
+    let disconnect = || app.call("disconnect_server", json!({}));
+    assert_eq!(disconnect(), Err(json!("no_access")));
+    app.secrets.fail(None);
+    assert_eq!(disconnect(), Err(json!("too_soon")));
+    assert_eq!(app.connect(&server.uri()), connected());
+    assert_eq!(disconnect(), Ok(json!(null)));
+    app.assert_nothing(&server.uri());
+}
+
+const NOBODY: &str = "00000000-0000-0000-0000-000000000000";
+
+fn feeds(server: &MockServer, urls: &[&str]) {
+    let feeds = urls.iter().enumerate();
+    let feeds: Vec<_> = feeds
+        .map(|(n, url)| json!({ "id": format!("feed/{n}"), "url": url, "title": "T" }))
+        .collect();
+    let list = ResponseTemplate::new(200).set_body_json(json!({ "subscriptions": feeds }));
+    serve(server, "/reader/api/0/subscription/list", list);
+}
+
+/// Everything that Task 7 needs for its screen, and nothing goes anywhere by itself.
+#[test]
+fn the_user_compares_chooses_and_answers() {
+    let (app, server) = (Synced::new(), freshrss());
+    assert_eq!(app.call("server_feeds", json!({})), Ok(json!(null)));
+    assert_eq!(
+        app.call("compare_server", json!({})),
+        Err(json!("not_connected"))
+    );
+    app.connect(&server.uri()).unwrap();
+    // At home, so that nothing is asked for it.
+    let urls: Vec<_> = (0..101).map(|n| format!("http://10.0.0.1/{n}")).collect();
+    feeds(
+        &server,
+        &urls.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+
+    let mut seen = app.call("compare_server", json!({})).unwrap();
+    let connection = seen["connection"].take();
+    let expected = json!({
+        "connection": null, "here": 0, "there": 101, "shared": 0, "new": 101,
+        "toSend": [], "unanswered": [], "leftOut": 0,
+    });
+    assert_eq!(seen, expected);
+    assert_eq!(app.status()["server"]["needsChoice"], json!(true));
+    assert_eq!(app.call("feeds", json!({})), Ok(json!([])));
+
+    // Of another connection, or of none.
+    let choose = |connection: &Value, choice: &str, seen: usize| {
+        let args = json!({ "connection": connection, "choice": choice, "seen": seen });
+        app.call("choose_first_sync", args)
+    };
+    for wrong in [NOBODY, "nonsense"] {
+        assert_eq!(
+            choose(&json!(wrong), "both", 101),
+            Err(json!("not_connected"))
+        );
+    }
+    assert!(choose(&connection, "nonsense", 101).is_err());
+    // The screen was made when there was only one.
+    let taken = choose(&connection, "take", 1);
+    assert_eq!(taken, Ok(json!({ "added": 0, "waiting": 101 })));
+    assert_eq!(app.status()["server"]["needsChoice"], json!(false));
+    assert_eq!(
+        choose(&connection, "both", 101),
+        Err(json!("not_connected"))
+    );
+
+    let notes = app.call("server_feeds", json!({})).unwrap();
+    assert_eq!(notes["connection"], connection);
+    for none in ["gone", "knownPrivate", "notTaken"] {
+        assert_eq!(notes[none], json!([]));
+    }
+    let waiting = notes["waiting"].as_array().unwrap();
+    assert_eq!(
+        (waiting.len(), &waiting[0]["host"]),
+        (101, &json!("10.0.0.1"))
+    );
+    let answer = |ids: Value, let_in: bool| {
+        let args = json!({ "connection": connection, "ids": ids, "letIn": let_in });
+        app.call("answer_new_feeds", args)
+    };
+    let id = |n: usize| waiting[n]["id"].clone();
+    assert_eq!(answer(json!([id(0), "nonsense"]), true), Ok(json!(1)));
+    assert_eq!(answer(json!([id(0), id(1)]), false), Ok(json!(2)));
+    let left = app.call("server_feeds", json!({})).unwrap();
+    assert_eq!(left["waiting"].as_array().unwrap().len(), 99);
+    for remove in [true, false] {
+        let args =
+            json!({ "connection": connection, "ids": [NOBODY, "nonsense"], "remove": remove });
+        assert_eq!(app.call("answer_gone_feeds", args), Ok(json!(0)));
+        let args = json!({ "connection": NOBODY, "ids": [], "remove": remove });
+        assert_eq!(
+            app.call("answer_gone_feeds", args),
+            Err(json!("not_connected"))
+        );
+    }
+}
+
+#[test]
+fn the_feeds_that_come_with_the_choice_are_there_at_once() {
+    let (app, server) = (Synced::new(), freshrss());
+    app.connect(&server.uri()).unwrap();
+    feeds(&server, &["http://10.0.0.1/feed"]);
+    let seen = app.call("compare_server", json!({})).unwrap();
+    app.events.lock().unwrap().clear();
+    let args = json!({ "connection": seen["connection"], "choice": "both", "seen": seen["new"] });
+    let taken = app.call("choose_first_sync", args);
+    assert_eq!(taken, Ok(json!({ "added": 1, "waiting": 0 })));
+    let feeds = app.call("feeds", json!({})).unwrap();
+    assert_eq!(feeds.as_array().unwrap().len(), 1);
+    assert!(!app.events.lock().unwrap().is_empty());
+    // It was tried like any new feed, and its address needs a permission.
+    until("it was tried", || {
+        app.call("feeds", json!({})).unwrap()[0]["lastError"] == json!("blocked_address")
+    });
+}
+
+#[test]
+fn a_server_that_waits_for_the_user_compares_nothing() {
+    let (app, server) = (Synced::new(), new_server());
+    let mock = Mock::given(path(LOGIN))
+        .respond_with(text(FRESHRSS))
+        .up_to_n_times(1);
+    wait(mock.mount(&server));
+    serve(&server, "/reader/api/0/token", text("t0ken"));
+    serve(&server, LOGIN, ResponseTemplate::new(401));
+    app.connect(&server.uri()).unwrap();
+    let app = app.restart();
+    assert_eq!(
+        app.call("compare_server", json!({})),
+        Err(json!("wrong_login"))
+    );
+    assert_eq!(app.status()["server"]["waits"], json!("refused"));
+    let hits_before = hits(&server);
+    assert_eq!(app.call("compare_server", json!({})), Err(json!("waits")));
+    assert_eq!(hits(&server), hits_before);
+}
+
 /// Says when a question opens, and leaves it open until the test lets it go.
 struct Open {
     opened: Mutex<mpsc::Sender<()>>,
@@ -566,6 +712,20 @@ fn the_stable_app_refuses_every_command() {
         ("sync_status", json!({})),
         ("connect_server", login(&server.uri())),
         ("disconnect_server", json!({})),
+        ("compare_server", json!({})),
+        (
+            "choose_first_sync",
+            json!({ "connection": NOBODY, "choice": "both", "seen": 0 }),
+        ),
+        ("server_feeds", json!({})),
+        (
+            "answer_gone_feeds",
+            json!({ "connection": NOBODY, "ids": [], "remove": true }),
+        ),
+        (
+            "answer_new_feeds",
+            json!({ "connection": NOBODY, "ids": [], "letIn": true }),
+        ),
     ] {
         let answer = app.call(command, args);
         assert_eq!(answer, Err(json!("not_allowed")), "{command}");

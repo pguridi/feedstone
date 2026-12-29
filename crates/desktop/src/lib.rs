@@ -199,6 +199,11 @@ pub fn build_as<R: Runtime>(
             commands::sync_status,
             commands::connect_server,
             commands::disconnect_server,
+            commands::compare_server,
+            commands::choose_first_sync,
+            commands::server_feeds,
+            commands::answer_gone_feeds,
+            commands::answer_new_feeds,
         ])
         .build(context)?;
     #[cfg(target_os = "macos")]

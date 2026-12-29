@@ -11,6 +11,7 @@ use super::articles::update_lists;
 use super::feeds::{address, places, remove_places, unfollow};
 use super::home::move_turns;
 use super::position::between;
+use super::server_feeds::merge_rows;
 use super::topics::{give_topic, topic_by_hand};
 use super::{Id, Store, StoreError, Time, collect_readable, merge, or_missing, search};
 use crate::fetch::is_web;
@@ -99,6 +100,17 @@ pub(crate) fn is_spelling_of(link: &Url, feed: &Url) -> bool {
     same_server && same_path(link, feed) && link.query() == feed.query()
 }
 
+/// The same for all spellings of an address, as `is_spelling_of` compares them, for a search among many.
+pub(super) fn spelling_key(url: &Url) -> String {
+    let scheme = match url.port() {
+        None if is_web(url) => "",
+        _ => url.scheme(),
+    };
+    let path = url.path().strip_suffix('/').unwrap_or(url.path());
+    let (host, port) = (url.host_str(), url.port());
+    format!("{scheme} {host:?} {port:?} {path} {:?}", url.query())
+}
+
 pub(super) fn is_followed(conn: &Connection, feed: Uuid) -> rusqlite::Result<bool> {
     let sql = "SELECT 1 FROM subscription WHERE feed_id = ?1 AND deleted_at IS NULL";
     conn.prepare_cached(sql)?.exists([Id(feed)])
@@ -181,6 +193,7 @@ fn merge_feeds(tx: &Transaction, feed: Uuid, other: Uuid) -> Result<(), StoreErr
     )?;
     move_places(tx, feed, other, &now)?;
     move_articles(tx, feed, other)?;
+    merge_rows(tx, feed, other)?;
     unfollow(tx, feed, &now)?;
     search::renamed(tx, other)?;
     Ok(())

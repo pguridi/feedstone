@@ -1,4 +1,5 @@
-//! The commands for the sync server: connecting it, disconnecting it, and how it stands.
+//! The commands for the sync server: connecting it, disconnecting it, how it stands, and what the user chooses and
+//! answers about its feeds.
 //!
 //! The password comes in here once. No answer, error or event has it.
 
@@ -7,23 +8,26 @@ use std::sync::Arc;
 use feedstone_core::{
     fetch::ServerError,
     pipeline::PipelineError,
-    secrets::{Secret, SecretError},
+    secrets::{Secret, SecretError, Secrets},
     store::{self, Stop},
     sync::{
-        connect::{ConnectError, NewLogin, better_address, server_address},
+        connect::{self, ConnectError, NewLogin, Session, better_address, server_address},
         protocol::Kind,
     },
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use tauri::async_runtime::{spawn, spawn_blocking};
+use uuid::Uuid;
 
 use crate::{
     api::{
-        Connecting, ErrorCode, ServerKind, SyncError, SyncProblem, SyncServer, SyncStatus, Waits,
+        Connecting, ErrorCode, FirstChoice, FirstSync, ServerFeeds, ServerKind, SyncError,
+        SyncProblem, SyncServer, SyncStatus, TakenFeeds, WaitingFeed, Waits,
     },
     backend::Backend,
     dialogs::Question,
+    refresh::Which,
 };
 
 /// A password from the UI. It has no `Debug`, and the error for something else does not repeat it.
@@ -56,6 +60,7 @@ impl Backend {
                 address: server.address.into(),
                 name: server.name,
                 waits,
+                needs_choice: server.needs_choice,
             }
         });
         Ok(SyncStatus {
@@ -98,7 +103,11 @@ impl Backend {
         let sync = self.sync.clone();
         let kept = self.secrets.run(move |secrets| sync.keep(secrets, tried));
         match kept.await {
-            Ok(()) => Ok(Some(Connecting::Connected)),
+            Ok(()) => {
+                // The store took a password just now, so it can be asked to delete one too.
+                self.deleting.end();
+                Ok(Some(Connecting::Connected))
+            }
             Err(ConnectError::Superseded) => Ok(None),
             Err(error) => Err(error.into()),
         }
@@ -112,6 +121,101 @@ impl Backend {
         let forgotten = spawn_blocking(move || sync.disconnect()).await;
         forgotten.map_err(|_| ErrorCode::Unknown)??;
         self.delete_left_passwords().await
+    }
+
+    /// Asks the server for its feeds, and changes nothing on either side.
+    pub async fn compare_server(&self) -> Result<FirstSync, SyncError> {
+        let session = self.open_to_choose().await?;
+        let seen = session.compare_feeds().await?;
+        Ok(FirstSync {
+            connection: session.id.to_string(),
+            here: seen.here as u32,
+            there: seen.there as u32,
+            shared: seen.shared as u32,
+            new: seen.new as u32,
+            to_send: strings(&seen.to_send),
+            unanswered: strings(&seen.unanswered),
+            left_out: seen.left_out as u32,
+        })
+    }
+
+    /// Takes in the feeds of the server at once. Ours go there with the next sync.
+    pub async fn choose_first_sync(
+        self: &Arc<Self>,
+        connection: &str,
+        choice: FirstChoice,
+        seen: u32,
+    ) -> Result<TakenFeeds, SyncError> {
+        let connection = parse_connection(connection)?;
+        let session = self.open_to_choose().await?;
+        if session.id != connection {
+            return Err(SyncProblem::NotConnected.into());
+        }
+        let choice = match choice {
+            FirstChoice::Both => store::Choice::Both,
+            FirstChoice::Take => store::Choice::Take,
+        };
+        let taken = session.choose(choice, seen as usize).await?;
+        if taken.added > 0 {
+            self.wrote();
+            let this = self.clone();
+            // The new ones are due, as after an import.
+            spawn(async move { this.refresh(Which::Due).await });
+        }
+        Ok(TakenFeeds {
+            added: taken.added as u32,
+            waiting: taken.waiting as u32,
+        })
+    }
+
+    async fn open_to_choose(&self) -> Result<Session, SyncError> {
+        let sync = self.sync.clone();
+        let open = move |secrets: &dyn Secrets| Ok(sync.open_to_choose(secrets)?);
+        self.secrets.run(open).await
+    }
+
+    pub fn server_feeds(&self) -> Result<Option<ServerFeeds>, SyncError> {
+        let feeds = self.store.server_feeds()?;
+        Ok(feeds.map(|feeds| {
+            let waiting = feeds.waiting.into_iter().map(|feed| WaitingFeed {
+                id: feed.id,
+                host: feed.host,
+            });
+            ServerFeeds {
+                connection: feeds.connection.to_string(),
+                gone: strings(&feeds.gone),
+                waiting: waiting.collect(),
+                known_private: strings(&feeds.known_private),
+                not_taken: strings(&feeds.not_taken),
+            }
+        }))
+    }
+
+    pub fn answer_gone_feeds(
+        self: &Arc<Self>,
+        connection: &str,
+        ids: &[Uuid],
+        remove: bool,
+    ) -> Result<u32, SyncError> {
+        let connection = parse_connection(connection)?;
+        let count = self.change(|store| match remove {
+            true => store.remove_gone_feeds(connection, ids),
+            false => store.keep_gone_feeds(connection, ids),
+        });
+        answered(count?)
+    }
+
+    pub fn answer_new_feeds(
+        &self,
+        connection: &str,
+        ids: &[String],
+        let_in: bool,
+    ) -> Result<u32, SyncError> {
+        let connection = parse_connection(connection)?;
+        answered(match let_in {
+            true => self.store.let_feeds_in(connection, ids)?,
+            false => self.store.leave_feeds_there(connection, ids)?,
+        })
     }
 
     async fn delete_left_passwords(self: &Arc<Self>) -> Result<(), SyncError> {
@@ -136,6 +240,33 @@ impl Backend {
         let this = self.clone();
         // What fails is tried again at the next start.
         spawn(async move { this.delete_left_passwords().await });
+    }
+}
+
+fn strings(ids: &[Uuid]) -> Vec<String> {
+    ids.iter().map(Uuid::to_string).collect()
+}
+
+fn parse_connection(id: &str) -> Result<Uuid, SyncProblem> {
+    id.parse().map_err(|_| SyncProblem::NotConnected)
+}
+
+fn answered(count: Option<usize>) -> Result<u32, SyncError> {
+    let count = count.ok_or(SyncProblem::NotConnected)?;
+    Ok(count as u32)
+}
+
+impl From<connect::SyncError> for SyncError {
+    fn from(error: connect::SyncError) -> Self {
+        match error {
+            connect::SyncError::NotConnected => SyncProblem::NotConnected.into(),
+            connect::SyncError::Stopped | connect::SyncError::NotChosen => {
+                SyncProblem::Waits.into()
+            }
+            connect::SyncError::Server(error) => error.into(),
+            connect::SyncError::Secrets(error) => error.into(),
+            connect::SyncError::Store(error) => error.into(),
+        }
     }
 }
 

@@ -558,6 +558,80 @@ pub struct SyncServer {
     /// Why nothing is synced until the user acts. `null` when nothing is wrong.
     #[cfg_attr(test, ts(inline))]
     pub waits: Option<Waits>,
+    /// The user has yet to choose what the first sync does, or has to choose anew. Until then no feed and no mark
+    /// goes in either direction.
+    #[serde(rename = "needsChoice")]
+    pub needs_choice: bool,
+}
+
+/// What both sides have, for the screen on which the user chooses what the first sync does.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub struct FirstSync {
+    /// To give to `chooseFirstSync`, so that the choice counts only for this server and login.
+    pub connection: String,
+    /// How many feeds the user follows, and how many the server has.
+    pub here: u32,
+    pub there: u32,
+    /// How many of ours the server has.
+    pub shared: u32,
+    /// How many come from the server with either choice. Give it to `chooseFirstSync` too.
+    pub new: u32,
+    /// The IDs of our feeds that "Bring both together" sends to the server. The screen lists them.
+    pub to_send: Vec<String>,
+    /// Those that it sends later, once they have answered.
+    pub unanswered: Vec<String>,
+    /// How many of ours the server never gets, because they are private or at home.
+    pub left_out: u32,
+}
+
+/// What the first sync does with the feeds that only this side has.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum FirstChoice {
+    /// They go to the server.
+    Both,
+    /// They stay only here.
+    Take,
+}
+
+/// What came from the server.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct TakenFeeds {
+    /// How many feeds the user follows since then.
+    pub added: u32,
+    /// How many wait for the user: see `ServerFeeds`.
+    pub waiting: u32,
+}
+
+/// What the user can be told or asked about the feeds of the server.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ServerFeeds {
+    /// To give back with each answer.
+    pub connection: String,
+    /// The IDs of our feeds that are no longer on the server. They stay until the user answers.
+    pub gone: Vec<String>,
+    /// Feeds that are only on the server, because more than 100 new ones came in 7 days.
+    #[cfg_attr(test, ts(inline))]
+    pub waiting: Vec<WaitingFeed>,
+    /// Those of ours that became private, or are at home, after the server knew them. They can only be removed
+    /// there.
+    pub known_private: Vec<String>,
+    /// Those of ours that the server did not take, however often they were sent. They stay only here.
+    pub not_taken: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct WaitingFeed {
+    pub id: String,
+    /// All that is shown of its address, which can hold a token.
+    pub host: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -619,6 +693,11 @@ pub enum SyncProblem {
     NoAccess,
     /// This system has no working store for passwords.
     NoSecretStore,
+    /// Not the server any more for which this was meant, or there is nothing to choose or answer there. What the
+    /// screen shows is out of date.
+    NotConnected,
+    /// Nothing is asked until the user acts: see `SyncServer`.
+    Waits,
 }
 
 impl From<SyncProblem> for SyncError {
@@ -836,6 +915,10 @@ mod tests {
             ErrorCode::decl(&config),
             SyncStatus::decl(&config),
             Connecting::decl(&config),
+            FirstSync::decl(&config),
+            FirstChoice::decl(&config),
+            TakenFeeds::decl(&config),
+            ServerFeeds::decl(&config),
             SyncError::decl(&config),
             UpdateInfo::decl(&config),
             UpdateError::decl(&config),
