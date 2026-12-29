@@ -62,9 +62,9 @@ export const ArticleRow = memo(function ArticleRow({ card, isPick, isCompact, ha
           dir="auto"
           className={cn(
             "wrap-anywhere",
-            isPick ? "line-clamp-3 font-semibold" : "text-[13.5px] font-medium",
+            isPick ? "line-clamp-3 font-semibold" : "text-[0.84375rem] font-medium",
             !isPick && (isCompact ? "line-clamp-2" : "block truncate"),
-            isPick && (isCompact ? "text-sm" : "text-[15px]"),
+            isPick && (isCompact ? "text-sm" : "text-[0.9375rem]"),
             card.read && "font-normal text-muted-foreground",
           )}
         >

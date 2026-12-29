@@ -14,7 +14,7 @@ export function UpdateSettings() {
   if (!info) return null;
   return (
     <section aria-labelledby={`${id}-title`}>
-      <h2 id={`${id}-title`} className="text-[15px] font-semibold">{t("updates.title")}</h2>
+      <h2 id={`${id}-title`} className="text-[0.9375rem] font-semibold">{t("updates.title")}</h2>
       <p className="mt-1 text-pretty text-muted-foreground">
         {t("updates.version", { version: info.version })} {t(`updates.${info.channel}`)}
       </p>

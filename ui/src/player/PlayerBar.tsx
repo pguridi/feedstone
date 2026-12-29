@@ -22,7 +22,10 @@ import { useSpeed } from "./useSpeed";
 
 const speeds = [0.75, 1, 1.25, 1.5, 1.75, 2];
 
-/** What plays, below the lists and the reader. It takes its room from them, so it covers nothing. */
+/**
+ * What plays, below the lists and the reader. It takes its room from them, so it covers nothing. With large
+ * letters in a narrow window, `@max-player`, it keeps to one row: what the bar also says elsewhere goes.
+ */
 export function PlayerBar({ player, track, commands, onOpen, onOpenOriginal, onClose }: {
   player: Player;
   track: Track;
@@ -42,38 +45,37 @@ export function PlayerBar({ player, track, commands, onOpen, onOpenOriginal, onC
     if (slot?.contains(document.activeElement)) playPause.current?.focus({ preventScroll: true });
   }, []);
   return (
-    <section
-      aria-label={t("player.title")}
-      className="flex min-h-16 shrink-0 items-center gap-3 border-t bg-background px-3 py-2 text-[13px]"
-    >
-      <div className="flex items-center gap-0.5">
-        <Skip command={commands.skip_back} name={t("commands.names.skip_back")} seconds={BACK} />
-        <PlayPause ref={playPause} isOn={isOn} isWaiting={isWaiting} command={commands.play_pause} />
-        <Skip command={commands.skip_forward} name={t("commands.names.skip_forward")} seconds={FORWARD} />
-      </div>
-      <p role="status" className="sr-only">{isWaiting && t("player.loading")}</p>
-      <div className="grid min-w-0 flex-1 gap-0.5">
-        <div className="flex min-w-0 items-baseline gap-2">
-          <button type="button" title={title} onClick={onOpen} className="min-w-0 cursor-default rounded-sm text-start hover:underline">
-            <span dir="auto" className="block truncate font-medium">{title}</span>
-          </button>
-          {sound && <span className="shrink-0 text-xs text-muted-foreground">{sound}</span>}
-          {track.site && <span dir="auto" className="max-w-[35%] shrink-0 truncate text-xs text-muted-foreground">{track.site}</span>}
+    <section aria-label={t("player.title")} className="@container shrink-0">
+      <div className="flex min-h-16 items-center gap-x-3 border-t bg-background px-3 py-2 text-[0.8125rem] @max-player:gap-x-1 @max-player:px-1">
+        <div className="flex items-center gap-0.5">
+          <Skip command={commands.skip_back} name={t("commands.names.skip_back")} seconds={BACK} />
+          <PlayPause ref={playPause} isOn={isOn} isWaiting={isWaiting} command={commands.play_pause} />
+          <Skip command={commands.skip_forward} name={t("commands.names.skip_forward")} seconds={FORWARD} />
         </div>
-        {/* Another file is another slider, or a move of this one would end there. */}
-        <div key={failure === null ? `${track.articleId} ${track.item}` : "failure"} ref={keepFocus}>
-          {failure === null ? (
-            <Progress player={player} track={track} />
-          ) : (
-            <Failure text={t(failureKey(failure))} onRetry={player.resume} onOpenOriginal={track.hasOriginal ? onOpenOriginal : null} />
-          )}
+        <p role="status" className="sr-only">{isWaiting && t("player.loading")}</p>
+        <div className="grid min-w-0 flex-1 gap-0.5">
+          <div className="flex min-w-0 items-baseline gap-2">
+            <button type="button" title={title} onClick={onOpen} className="min-w-0 cursor-default rounded-sm text-start hover:underline">
+              <span dir="auto" className="block truncate font-medium">{title}</span>
+            </button>
+            {sound && <span className="shrink-0 text-xs text-muted-foreground @max-player:hidden">{sound}</span>}
+            {track.site && <span dir="auto" className="max-w-[35%] shrink-0 truncate text-xs text-muted-foreground @max-player:hidden">{track.site}</span>}
+          </div>
+          {/* Another file is another slider, or a move of this one would end there. */}
+          <div key={failure === null ? `${track.articleId} ${track.item}` : "failure"} ref={keepFocus}>
+            {failure === null ? (
+              <Progress player={player} track={track} />
+            ) : (
+              <Failure text={t(failureKey(failure))} onRetry={player.resume} onOpenOriginal={track.hasOriginal ? onOpenOriginal : null} />
+            )}
+          </div>
         </div>
-      </div>
-      <div className="flex items-center gap-0.5">
-        <Speed player={player} />
-        <Button variant="ghost" size="icon-sm" title={t("player.close")} aria-label={t("player.close")} onClick={onClose}>
-          <XIcon className="text-muted-foreground" />
-        </Button>
+        <div className="flex items-center gap-0.5">
+          <Speed player={player} />
+          <Button variant="ghost" size="icon-sm" className="@max-player:w-6" title={t("player.close")} aria-label={t("player.close")} onClick={onClose}>
+            <XIcon className="text-muted-foreground" />
+          </Button>
+        </div>
       </div>
     </section>
   );
@@ -87,6 +89,7 @@ function PlayPause({ ref, isOn, isWaiting, command }: { ref: Ref<HTMLButtonEleme
       ref={ref}
       variant="ghost"
       size="icon"
+      className="@max-player:w-7"
       title={t("commands.with_key", { name, key: shortcutLabel(command.keys[0]!) })}
       aria-label={name}
       onClick={command.run}
@@ -110,10 +113,10 @@ function Skip({ command, name, seconds }: { command: Command; name: string; seco
       title={name}
       aria-label={name}
       onClick={command.run}
-      className="relative text-muted-foreground [&_svg]:size-[22px]! [&_svg]:stroke-[1.5]"
+      className="relative text-muted-foreground @max-player:w-6 [&_svg]:size-5.5! [&_svg]:stroke-[1.5]"
     >
       <command.icon />
-      <span aria-hidden className="absolute inset-0 grid place-content-center pt-0.5 text-[7.5px] font-semibold">{seconds}</span>
+      <span aria-hidden className="absolute inset-0 grid place-content-center pt-0.5 text-[0.46875rem] font-semibold">{seconds}</span>
     </Button>
   );
 }
@@ -188,7 +191,7 @@ function Progress({ player, track }: { player: Player; track: Track }) {
               className="block size-3 rounded-full bg-primary outline-none focus-visible:ring-4 focus-visible:ring-ring/40"
             />
           </Slider.Root>
-          <span>{clockTime(max)}</span>
+          <span className="@max-player:hidden">{clockTime(max)}</span>
         </>
       )}
       {/* The place of the slider, until the length is known. */}
@@ -200,11 +203,12 @@ function Progress({ player, track }: { player: Player; track: Track }) {
 function Failure({ text, onRetry, onOpenOriginal }: { text: string; onRetry: () => void; onOpenOriginal: (() => void) | null }) {
   const { t } = useTranslation();
   return (
+    // In little room only Play tries again.
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
       <p role="alert" className="text-pretty text-muted-foreground">{text}</p>
       <div className="flex flex-wrap gap-1.5">
-        <Button variant="outline" size="xs" onClick={onRetry}>{t("reader.retry")}</Button>
-        {onOpenOriginal && <Button variant="outline" size="xs" onClick={onOpenOriginal}>{t("reader.openOriginal")}</Button>}
+        <Button variant="outline" size="xs" className="@max-player:hidden" onClick={onRetry}>{t("reader.retry")}</Button>
+        {onOpenOriginal && <Button variant="outline" size="xs" wraps onClick={onOpenOriginal}>{t("reader.openOriginal")}</Button>}
       </div>
     </div>
   );
@@ -225,7 +229,7 @@ function Speed({ player }: { player: Player }) {
           size="sm"
           title={t("player.speed")}
           aria-label={t("player.speed_now", { speed: number.format(speed) })}
-          className={cn("w-14 px-0 font-normal tabular-nums", speed === 1 && "text-muted-foreground")}
+          className={cn("w-14 px-0 font-normal tabular-nums @max-player:w-10", speed === 1 && "text-muted-foreground")}
         >
           {nameOf(speed)}
         </Button>

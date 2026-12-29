@@ -165,7 +165,7 @@ export const TreeRow = memo(function TreeRow({
       {level >= DEEP && (
         <span
           aria-hidden data-level title={t("folders.level", { level })}
-          className={cn("me-1.5 shrink-0 text-[10px] font-normal text-muted-foreground tabular-nums", isWide && row.type === "feed" && "leading-5")}
+          className={cn("me-1.5 shrink-0 text-[0.625rem] font-normal text-muted-foreground tabular-nums", isWide && row.type === "feed" && "leading-5")}
         >
           {level}
         </span>
@@ -181,7 +181,7 @@ export const TreeRow = memo(function TreeRow({
         )}
       >
         <p className="flex items-baseline gap-2.5">
-          <span id={`${uid}-name`} title={title} className={cn("truncate", isWide ? "text-[13.5px] font-medium" : "flex-1")}>{title}</span>
+          <span id={`${uid}-name`} title={title} className={cn("truncate", isWide ? "text-[0.84375rem] font-medium" : "flex-1")}>{title}</span>
           {text && isWide && <bdi id={`${uid}-unread`} className="shrink-0 text-xs text-muted-foreground">{text}</bdi>}
         </p>
         {isWide && row.type === "feed" && <div id={`${uid}-details`}>{details(row.feed)}</div>}

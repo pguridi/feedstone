@@ -37,6 +37,30 @@ function createReport(api: Api) {
   };
 }
 
+type Place = Parameters<Api["savePosition"]>;
+
+/**
+ * Tells Rust the places one after the other, because it works on several at once, and an older one could end
+ * as the last. While one is on its way, a newer place takes the turn of the notes and saves that it replaces.
+ * One that never gets an answer stops all after it: with a time limit its late answer could overtake a newer one.
+ */
+function createPlaces(api: Api) {
+  let waiting: { isNote: boolean; place: Place }[] = [];
+  let isSending = false;
+  return async (isNote: boolean, place: Place) => {
+    waiting = waiting.filter((other) => !other.isNote && (isNote || other.place[0] !== place[0]));
+    waiting.push({ isNote, place });
+    if (isSending) return;
+    isSending = true;
+    for (let next; (next = waiting.shift()); ) {
+      const sent = next.isNote ? api.notePosition(...next.place) : api.savePosition(...next.place);
+      // The next place comes soon, and a message about each failure would only disturb.
+      await sent.catch(() => {});
+    }
+    isSending = false;
+  };
+}
+
 /**
  * Everything that plays in the app: one `<audio>` for the bar, and the videos of the open article.
  * It stands outside React, so that a second that goes by renders only what shows it.
@@ -81,6 +105,14 @@ export function createPlayer(api: Api) {
   const change = (values: Partial<PlayerState>) => {
     if (!isSame(state.get(), values)) state.set({ ...state.get(), ...values });
   };
+  /** Where to go on with the episode in the bar. Null for other sounds, which have no place. */
+  const placeOf = (second: number, length: number | null): Place | null => {
+    const { track } = state.get();
+    if (track?.item !== "episode") return null;
+    return [track.articleId, length !== null && length - second < REST ? 0 : Math.floor(second)];
+  };
+  let noted: ReturnType<typeof placeOf> = null;
+  const tellPlace = createPlaces(api);
   const deck = addDeck(audio, {
     onChange: change,
     onTime: (second, length) => {
@@ -88,12 +120,16 @@ export function createPlayer(api: Api) {
       if (!isSame(time.get(), next)) time.set(next);
     },
     onSave: (second, length) => {
-      const { track } = state.get();
-      if (track?.item !== "episode") return;
-      const kept = length !== null && length - second < REST ? 0 : Math.floor(second);
-      heard.set(new Map(heard.get()).set(track.articleId, kept));
-      // The next one comes soon, and a message each time would only disturb.
-      void api.savePosition(track.articleId, kept).catch(() => {});
+      const place = placeOf(second, length);
+      if (!place) return;
+      heard.set(new Map(heard.get()).set(...place));
+      void tellPlace(false, place);
+    },
+    onNote: (second, length) => {
+      const place = placeOf(second, length);
+      if (!place || (noted && isSame(noted, place))) return;
+      noted = place;
+      void tellPlace(true, place);
     },
   });
 

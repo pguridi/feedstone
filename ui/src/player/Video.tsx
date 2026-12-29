@@ -18,8 +18,8 @@ export function Video({ row, ...props }: Props & { row: (action: ReactNode) => R
   const [isOpen, setOpen] = useState(false);
   if (isOpen) return <Screen {...props} />;
   return row(
-    <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
-      <PlayIcon aria-hidden className="fill-current" />
+    <Button variant="outline" size="sm" wraps onClick={() => setOpen(true)}>
+      <PlayIcon aria-hidden className="fill-current @max-narrow:hidden" />
       {t("player.play")}
     </Button>,
   );
@@ -61,7 +61,7 @@ function Screen({ player, track }: Props) {
         <OwnWords className="absolute inset-0 grid place-content-center justify-items-center gap-3 overflow-y-auto bg-muted p-4 text-center font-sans text-sm leading-normal">
           <p role="alert" className="max-w-[44ch] text-pretty">{t(failureKey(failure))}</p>
           <div className="flex flex-wrap justify-center gap-2">
-            <Button variant="outline" size="sm" onClick={() => opened.current?.retry()}>{t("reader.retry")}</Button>
+            <Button variant="outline" size="sm" wraps onClick={() => opened.current?.retry()}>{t("reader.retry")}</Button>
             <OpenOriginal />
           </div>
         </OwnWords>

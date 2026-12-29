@@ -1,5 +1,6 @@
 import type { CSSProperties } from "react";
 import type { Settings } from "@/api";
+import type { Surface } from "@/components/surface";
 
 export type Reading = Settings["reader"];
 
@@ -35,7 +36,7 @@ export const palettes: Record<Exclude<Reading["background"], "auto">, Record<`--
     "--background": "#f0e6d2", "--foreground": "#43382a", "--muted": "#e7dbc3", "--muted-foreground": "#695943",
     "--border": "#d9cbaf", "--input": "#d9cbaf", "--ring": "#2f4bc7",
     "--primary": "#2f4bc7", "--primary-foreground": "#fff", "--secondary": "#e7dbc3", "--secondary-foreground": "#43382a",
-    "--accent": "#dfd0b2", "--accent-foreground": "#43382a", "--destructive": "#b3261e",
+    "--accent": "#e2d4b8", "--accent-foreground": "#43382a", "--destructive": "#b3261e",
     "--removed": "#861a10", "--removed-soft": "#eccfbd", "--added": "#1a4e2d", "--added-soft": "#d3dfbb",
   },
   night: {
@@ -47,10 +48,21 @@ export const palettes: Record<Exclude<Reading["background"], "auto">, Record<`--
   },
 };
 
-export const surfaceStyle = ({ background }: Reading): CSSProperties =>
-  background === "auto"
-    ? {}
-    : { ...palettes[background], colorScheme: background === "night" ? "dark" : "light" };
+const surfaceOf = (background: keyof typeof palettes): Surface => ({
+  // With `dark`, shared components use their dark variants too.
+  className: background === "night" ? "dark" : undefined,
+  style: {
+    ...palettes[background],
+    "--popover": "var(--background)",
+    "--popover-foreground": "var(--foreground)",
+    colorScheme: background === "night" ? "dark" : "light",
+  } as CSSProperties,
+});
+
+/** What gives the reader, and all that opens from it, its colours. */
+export const surfaces: Record<Reading["background"], Surface> = {
+  auto: {}, white: surfaceOf("white"), sepia: surfaceOf("sepia"), night: surfaceOf("night"),
+};
 
 export const textStyle = ({ font, size, width, spacing }: Reading): CSSProperties => ({
   fontFamily: fonts[font],

@@ -231,6 +231,11 @@ test("an original page that cannot be opened says so", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent("The link could not be opened");
 });
 
+test("a word of a title that is too long for a narrow pane gets a hyphen", async () => {
+  showReader({});
+  expect(await screen.findByRole("heading", { level: 1 })).toHaveClass("@max-[20em]:hyphens-auto");
+});
+
 test("the toolbar has the given actions, and Back only when there is a way back", async () => {
   const onBack = vi.fn();
   const { update } = showReader({}, {}, { actions: <button>Mine</button> });

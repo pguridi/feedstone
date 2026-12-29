@@ -51,6 +51,7 @@
     "allow-rename-feed",
     "allow-unread",
     "allow-save-position",
+    "allow-note-position",
     "allow-media-problem",
     "allow-set-playing",
     "allow-launch-at-login",

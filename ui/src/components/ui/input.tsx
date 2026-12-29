@@ -11,7 +11,7 @@ export function Input({ className, ...props }: ComponentProps<"input">) {
       autoCorrect="off"
       spellCheck={false}
       className={cn(
-        "h-9 w-full min-w-0 rounded-md border border-field bg-background px-3 placeholder:text-muted-foreground read-only:text-muted-foreground aria-invalid:border-destructive",
+        "h-9 w-full min-w-0 rounded-md border border-field bg-background px-3 placeholder:text-muted-foreground placeholder-shown:text-ellipsis read-only:text-muted-foreground aria-invalid:border-destructive",
         className,
       )}
       {...props}

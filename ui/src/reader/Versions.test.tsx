@@ -2,6 +2,7 @@ import { act, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import type { Api, ArticleView, Comparison } from "@/api";
+import { createSampleApi } from "@/api/sample";
 import { later } from "@/home/testing";
 import i18n from "@/i18n";
 import { tracksOf } from "@/player/tracks";
@@ -65,6 +66,23 @@ test("an article with one version shows nothing about versions, and asks for non
   expect(await screen.findByRole("article")).toHaveTextContent(/^The titleThe site$/);
   expect(screen.queryByText(/version|changed|Text updated/)).toBeNull();
   expect(api.articleVersions).not.toHaveBeenCalled();
+});
+
+test.each(["auto", "white", "sepia", "night"] as const)("on the background %s, what opens from the reader has its colours", async (background) => {
+  const api = createSampleApi();
+  const stored = await api.settings();
+  showReader(shown, { ...fakes(), settings: async () => ({ ...stored, reader: { ...stored.reader, background } }) });
+  const colours = (element: HTMLElement) =>
+    ["--background", "--popover", "--popover-foreground", "--accent", "color-scheme"].map((name) => element.style.getPropertyValue(name))
+      .concat(element.classList.contains("dark") ? "dark" : "");
+  await click("3 versions");
+  expect(colours(await screen.findByRole("menu"))).toEqual(colours(surface()));
+  await userEvent.keyboard("{Escape}");
+  await click("Reading settings");
+  const settings = await screen.findByRole("dialog");
+  expect(colours(settings)).toEqual(colours(surface()));
+  expect(settings.style.getPropertyValue("--popover")).toBe(background === "auto" ? "" : "var(--background)");
+  expect(settings.classList.contains("dark")).toBe(background === "night");
 });
 
 test("an updated article says when, with what changed and the versions", async () => {
@@ -480,11 +498,19 @@ test("a focused link stays clear of the toolbar, however many rows it has", asyn
     constructor(notify: () => void) { measure = notify; }
     observe() {} unobserve() {} disconnect() {}
   });
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(480);
   showReader(shown, fakes());
   await screen.findByRole("article");
+  const toolbar = surface().firstElementChild as HTMLElement;
   for (const height of [49, 159]) {
     vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(height);
     measure();
     expect(parseInt(surface().style.scrollPaddingTop)).toBeGreaterThan(height);
+    expect(toolbar.style.position).toBe("");
   }
+  // It would take more than a third of the pane, so it scrolls away with the text, and covers no link.
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(161);
+  measure();
+  expect(toolbar.style.position).toBe("relative");
+  expect(parseInt(surface().style.scrollPaddingTop)).toBeLessThan(49);
 });

@@ -73,6 +73,7 @@ export const tauriApi: Api = {
   checkForUpdates: () => callUpdates("check_for_updates"),
   restartToUpdate: () => callUpdates("restart_to_update"),
   savePosition: (articleId, seconds) => call("save_position", { articleId, seconds }),
+  notePosition: (articleId, seconds) => call("note_position", { articleId, seconds }),
   mediaProblem: (articleId, item, hash) => call("media_problem", { articleId, item, hash }),
   setPlaying: (playing) => call("set_playing", { playing }),
   launchAtLogin: () => call("launch_at_login"),

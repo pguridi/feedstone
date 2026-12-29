@@ -94,10 +94,10 @@ report "HTML inserted in a page:" "$(
     done
 )"
 
-# 5. The lint for text outside the locale files stays on. A comment without a rule turns off all.
+# 5. The lints for text outside the locale files and for the size of letters stay on. A comment without a rule turns off all.
 if [ -d ui/src ]; then
-  report "The rule no-literal-text turned off:" \
-    "$(grep -rnE "no-literal-text|eslint-disable(-next-line|-line)?$s*(\*/|--|\$)" ui/src)"
+  report "A rule of our own turned off:" \
+    "$(grep -rnE "no-literal-text|letters-in-rem|eslint-disable(-next-line|-line)?$s*(\*/|--|\$)" ui/src)"
 fi
 
 exit "$violations"

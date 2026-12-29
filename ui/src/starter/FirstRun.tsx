@@ -87,7 +87,7 @@ export function FirstRun({ starting }: { starting: Starting }) {
 
   return (
     <section aria-labelledby="starter">
-      <h2 id="starter" className="text-[15px] font-semibold">{t("starter.title")}</h2>
+      <h2 id="starter" className="text-[0.9375rem] font-semibold">{t("starter.title")}</h2>
       <p className="mt-1 text-pretty text-muted-foreground">{t("starter.text")}</p>
       {offer === "failed" && <div className="mt-4"><LoadFailed text={t("starter.load_failed")} onRetry={load} /></div>}
       {offer === null && <p role="status" className="mt-4 text-muted-foreground">{t("starter.loading")}</p>}
@@ -113,7 +113,7 @@ export function FirstRun({ starting }: { starting: Starting }) {
           </fieldset>
           <fieldset className="mt-4">
             <legend className="font-medium">{t("starter.topics_title")}</legend>
-            <div className="-mx-3 mt-1 grid grid-cols-2 gap-x-4">
+            <div className="-mx-3 mt-1 grid grid-cols-[repeat(auto-fill,minmax(min(15rem,100%),1fr))] gap-x-4">
               {offer.topics.map(({ id, name }) => {
                 const count = readable.filter(({ topic }) => topic === id).length;
                 return (

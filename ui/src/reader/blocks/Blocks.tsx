@@ -142,7 +142,7 @@ function Media({ block, kind, icon: Icon }: { block: Block; kind: "audio" | "vid
   const player = useMaybePlayer();
   const track = useArticle().tracks.get(block);
   const row = (action?: ReactNode) => (
-    <OwnWords className="flex flex-wrap items-center gap-3 rounded-lg border px-4 py-3 font-sans text-sm">
+    <OwnWords className="flex flex-wrap items-center gap-3 rounded-lg border px-4 py-3 font-sans text-sm @max-narrow:px-2">
       <Icon aria-hidden className="size-4 text-muted-foreground" />
       <span className="me-auto font-medium">
         {typeof track?.place === "number" ? t("player.audio_number", { number: track.place }) : t(`reader.${kind}`)}
@@ -160,5 +160,5 @@ export function OpenOriginal() {
   const { t } = useTranslation();
   const { hasOriginal, openOriginal } = useArticle();
   if (!hasOriginal) return null;
-  return <Button variant="outline" size="sm" onClick={openOriginal}>{t("reader.openOriginal")}</Button>;
+  return <Button variant="outline" size="sm" wraps onClick={openOriginal}>{t("reader.openOriginal")}</Button>;
 }

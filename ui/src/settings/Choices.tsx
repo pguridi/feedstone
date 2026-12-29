@@ -15,7 +15,7 @@ export function Choices<Value extends string>({ title, text, value, choices, onC
   const hasDrawings = choices.some(({ drawing }) => drawing);
   return (
     <fieldset aria-describedby={`${id}-text`}>
-      <legend className="text-[15px] font-semibold">{title}</legend>
+      <legend className="text-[0.9375rem] font-semibold">{title}</legend>
       <p id={`${id}-text`} className="mt-1 text-pretty text-muted-foreground">{text}</p>
       <div className={cn("mt-3 grid", hasDrawings ? "grid-cols-2 gap-3" : "-mx-3")}>
         {choices.map((choice) => (

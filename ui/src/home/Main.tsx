@@ -1,4 +1,4 @@
-import { createElement, memo, useEffect, useRef, useState } from "react";
+import { createElement, memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { Interval, ListId } from "@/api";
@@ -139,6 +139,13 @@ export const Main = memo(function Main({ layout, hasPictures = true, interval, c
 
   // Nobody loses the article that they are reading.
   const needsFeeds = view === "home" && list.empty && feeds.feeds?.length === 0 && selection.openId === null;
+  // The first feed takes the place of the form that had the focus. An article takes it by itself, and until
+  // there is one it is on the name of the screen.
+  const neededFeeds = useRef(needsFeeds);
+  useLayoutEffect(() => {
+    if (neededFeeds.current && !needsFeeds && view === "home" && document.activeElement === document.body) focusName();
+    neededFeeds.current = needsFeeds;
+  });
 
   return (
     <UnreadContext value={unread}>

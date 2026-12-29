@@ -263,6 +263,11 @@ fn the_commands_of_feeds_and_folders_answer_with_data_or_a_code() {
             not_found(),
         ),
         (
+            "note_position",
+            json!({ "articleId": "../x", "seconds": 5 }),
+            not_found(),
+        ),
+        (
             "media_problem",
             json!({ "articleId": id, "item": "episode", "hash": "00000000" }),
             Ok(json!(null)),

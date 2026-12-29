@@ -43,7 +43,7 @@ const mixed = sample("mixed", "Many sounds", {
 async function show(changes: Partial<Api> = {}, articles = [one, two, clip, plain]) {
   const base = createSampleApi(articles);
   const api: Api = { ...base, ...changes };
-  for (const name of ["savePosition", "closeMedia", "nextMediaLoad", "setPlaying", "mediaProblem", "openOriginal"] as const) {
+  for (const name of ["savePosition", "notePosition", "closeMedia", "nextMediaLoad", "setPlaying", "mediaProblem", "openOriginal"] as const) {
     vi.spyOn(api, name);
   }
   render(<ApiContext value={api}><App /></ApiContext>);
@@ -58,6 +58,7 @@ const inBar = (name: string | RegExp) => within(bar()).getByRole("button", { nam
 const inArticle = async (name: string | RegExp) => within(await screen.findByRole("article")).findByRole("button", { name });
 const slider = () => within(bar()).getByRole("slider");
 const saved = (api: Api) => vi.mocked(api.savePosition).mock.calls;
+const noted = (api: Api) => vi.mocked(api.notePosition).mock.calls;
 
 async function open(user: User, title: string) {
   if (opened()) await user.keyboard("{Escape}");
@@ -350,6 +351,81 @@ describe("the position", () => {
     expect(saved(api)).toEqual([["one", 10], ["one", 20]]);
   });
 
+  test("is noted once a second in between, for when the app ends", async () => {
+    const { api, user } = await show();
+    await listen(user);
+    for (let i = 1; i <= 44; i++) {
+      clock += 250;
+      await media.goesTo(i / 4);
+    }
+    expect(saved(api)).toEqual([["one", 10]]);
+    expect(noted(api)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((second) => ["one", second]));
+    await media.goesTo(3580);
+    expect(noted(api).at(-1)).toEqual(["one", 0]);
+  });
+
+  /** A store that answers when the test says so. */
+  function slowStore() {
+    const answers: ReturnType<typeof later<void>>[] = [];
+    const told: string[] = [];
+    const slowly = (name: string) => (id: string, second: number) => {
+      told.push(`${name} ${id} ${second}`);
+      answers.push(later<void>());
+      return answers.at(-1)!.promise;
+    };
+    return { answers, told, api: { notePosition: slowly("note"), savePosition: slowly("save") } };
+  }
+
+  test("is told in order: a save waits for the note before it, and a note for the save", async () => {
+    const { answers, told, api } = slowStore();
+    const { user } = await show(api);
+    await listen(user);
+    await media.goesTo(1);
+    await user.click(inBar("Pause"));
+    await user.click(inBar("Play"));
+    await media.goesTo(2);
+    await media.goesTo(3);
+    expect(told).toEqual(["note one 1"]);
+    // One that fails keeps nobody waiting.
+    await act(async () => answers[0]!.reject("storage"));
+    expect(told).toEqual(["note one 1", "save one 1"]);
+    await act(async () => answers[1]!.resolve());
+    // Of the notes that waited only the newest counts.
+    expect(told).toEqual(["note one 1", "save one 1", "note one 3"]);
+  });
+
+  test("of one episode is not lost when that of another waits too", async () => {
+    const { answers, told, api } = slowStore();
+    const { user } = await show(api);
+    await listen(user);
+    await media.goesTo(1);
+    await user.click(inBar("Pause"));
+    await listen(user, "Second episode");
+    await media.goesTo(2);
+    await user.click(inBar("Pause"));
+    expect(told).toEqual(["note one 1"]);
+    for (let i = 0; i < answers.length; i++) await act(async () => answers[i]!.resolve());
+    expect(told).toEqual(["note one 1", "save one 1", "save two 2"]);
+  });
+
+  test("is not noted where the player did not get back to the place where the user stopped", async () => {
+    const base = createSampleApi([one]);
+    await base.savePosition("one", 754);
+    const { api, user } = await show({ openArticle: base.openArticle });
+    media.jumps.go = "lost";
+    media.jumps.seekable = [];
+    await open(user, "First episode");
+    await user.click(await inArticle("Continue at 12:34"));
+    await waitFor(() => expect(media.sources).toHaveLength(1));
+    await media.arrives();
+    for (let second = 1; second <= 9; second++) {
+      clock += 1000;
+      await media.goesTo(second);
+    }
+    expect(within(bar()).getByText("0:09")).toBeVisible();
+    expect(noted(api)).toEqual([]);
+  });
+
   test("is the beginning in the last 30 seconds, and after the end Play starts there", async () => {
     const { api, user } = await show();
     await listen(user);
@@ -389,6 +465,7 @@ describe("the position", () => {
     await user.click(inBar("Forward 30 seconds"));
     await user.click(inBar("Close the player"));
     expect(api.savePosition).not.toHaveBeenCalled();
+    expect(api.notePosition).not.toHaveBeenCalled();
     expect(api.closeMedia).toHaveBeenLastCalledWith(1);
   });
 });

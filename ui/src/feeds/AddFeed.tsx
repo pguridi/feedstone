@@ -97,7 +97,7 @@ export function AddFeed({ feeds, adding, field, isLeaving = false }: {
                 // Two shows can have the same address.
                 <li key={position} className="flex items-center gap-3 rounded-[7px] px-3 py-2 hover:bg-foreground/4">
                   <div dir="auto" className="min-w-0 flex-1 text-start">
-                    <p title={title} className="truncate text-[13.5px] font-medium">{title}</p>
+                    <p title={title} className="truncate text-[0.84375rem] font-medium">{title}</p>
                     <p className="truncate text-xs text-muted-foreground">{author}</p>
                   </div>
                   <Button

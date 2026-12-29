@@ -52,7 +52,7 @@ export function Sheet({ article, reading, actions, children }: Omit<Props, "titl
   const context = useMemo(() => ({ ...describeArticle(article), ...actions }), [article, actions]);
   return (
     <ArticleContext value={context}>
-      <div className="grow px-7 pt-6 pb-24">
+      <div className="grow px-7 pt-6 pb-24 @max-narrow:px-4">
         <article
           lang={article.language ?? undefined}
           dir={context.direction}
@@ -80,7 +80,7 @@ export const Header = memo(function Header({ article, titleId, changed }: { arti
   const updatedDay = updated && day.format(new Date(updated));
   const titleDirection = useDirection({ Text: title || opening });
   return (
-    <header className="mb-[2em]">
+    <header className="@container mb-[2em]">
       {changed ?? <h1 id={titleId} dir={titleDirection} className={title ? cn(titleLook, "text-balance") : "sr-only"}>
         {articleName(title || opening, t)}
       </h1>}

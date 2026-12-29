@@ -1,7 +1,9 @@
 import { ALargeSmallIcon } from "lucide-react";
 import { Popover } from "radix-ui";
-import { type CSSProperties, useId } from "react";
+import { cn } from "cn";
+import { type CSSProperties, use, useId } from "react";
 import { useTranslation } from "react-i18next";
+import { SurfaceContext } from "@/components/surface";
 import { Button } from "@/components/ui/button";
 import { isMac } from "@/keyboard/platform";
 import { fonts, palettes, type Reading } from "./appearance";
@@ -19,6 +21,7 @@ type Props = { reading: Reading; onChange: (values: Partial<Reading>) => void; f
 
 export function ReadingSettings({ reading, onChange, failed }: Props) {
   const { t, i18n } = useTranslation();
+  const surface = use(SurfaceContext);
   const number = new Intl.NumberFormat(i18n.language, { maximumFractionDigits: 2 });
   return (
     <Popover.Root>
@@ -33,7 +36,8 @@ export function ReadingSettings({ reading, onChange, failed }: Props) {
           sideOffset={6}
           collisionPadding={12}
           aria-label={t("reader.settings.title")}
-          className="z-50 grid max-h-(--radix-popover-content-available-height) w-72 gap-4 overflow-y-auto rounded-xl border bg-popover p-4 text-[13px] text-popover-foreground shadow-lg outline-none data-[state=open]:animate-in data-[state=open]:fade-in-0"
+          style={surface.style}
+          className={cn(surface.className, "z-50 grid max-h-(--radix-popover-content-available-height) w-72 max-w-(--radix-popover-content-available-width) gap-4 overflow-y-auto rounded-xl border bg-popover p-4 text-[0.8125rem] text-popover-foreground shadow-lg outline-none data-[state=open]:animate-in data-[state=open]:fade-in-0")}
         >
           {sliders.map(({ key, unit, ...range }) => {
             const value = number.format(reading[key]);

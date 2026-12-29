@@ -29,7 +29,13 @@ const buttonVariants = cva(
         "icon-sm": "size-8",
         "icon-lg": "size-10",
       },
+      /** With large letters in a narrow place, a long name then has more lines. Its words stay whole, also in an article. */
+      wraps: { true: "h-auto max-w-full wrap-break-word whitespace-normal" },
     },
+    compoundVariants: [
+      { wraps: true, size: "sm", className: "min-h-8 py-1" },
+      { wraps: true, size: "xs", className: "min-h-6 py-0.5" },
+    ],
     defaultVariants: {
       variant: "default",
       size: "default",
@@ -41,6 +47,7 @@ function Button({
   className,
   variant = "default",
   size = "default",
+  wraps,
   asChild = false,
   ...props
 }: React.ComponentProps<"button"> &
@@ -54,7 +61,7 @@ function Button({
       data-slot="button"
       data-variant={variant}
       data-size={size}
-      className={cn(buttonVariants({ variant, size, className }))}
+      className={cn(buttonVariants({ variant, size, wraps, className }))}
       {...props}
     />
   )

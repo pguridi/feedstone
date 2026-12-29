@@ -78,9 +78,9 @@ export const FeedRow = memo(function FeedRow({ feed, because, actions }: {
           ) : (
             <span title={title} className="min-w-0 font-medium">{label}</span>
           )}
-          <span className="min-w-0 text-xs break-all text-muted-foreground">{host}</span>
+          <span className="min-w-0 text-xs wrap-anywhere text-muted-foreground">{host}</span>
         </div>
-        <p className="text-[13px] text-pretty text-muted-foreground">{feed.description[i18n.language as Language]}</p>
+        <p className="text-[0.8125rem] text-pretty text-muted-foreground">{feed.description[i18n.language as Language]}</p>
         <div className="mt-0.5 flex flex-wrap gap-x-2.5 text-xs text-muted-foreground">
           <span>{t(`discover.languages.${feed.language}`)}</span>
           <span>{t(`discover.rhythm.${feed.rhythm}`)}</span>
@@ -104,7 +104,7 @@ export const FeedRow = memo(function FeedRow({ feed, because, actions }: {
         ref={button} size="sm" variant={isFollowed ? "ghost" : "outline"}
         aria-label={t(isFollowed ? "discover.unfollow_named" : "discover.follow_named", { title: name })}
         onClick={onFollow} onKeyDown={ignoreHeldKey}
-        className={cn("h-7 text-[13px] shadow-none", isFollowed && "font-normal text-muted-foreground")}
+        className={cn("h-7 text-[0.8125rem] shadow-none", isFollowed && "font-normal text-muted-foreground")}
       >
         {isFollowed && <CheckIcon aria-hidden className="size-3.5" />}
         {t(isFollowed ? "discover.following" : "discover.follow")}

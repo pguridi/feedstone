@@ -11,6 +11,7 @@ mod channel;
 mod commands;
 mod dialogs;
 mod images;
+mod listening;
 mod lock;
 mod login;
 mod media;
@@ -108,6 +109,7 @@ pub fn build_as<R: Runtime>(
         .manage(AtLogin::new(login))
         .manage(changes::Missed::default())
         .manage(window::Life::default())
+        .manage(listening::Noted::default())
         .manage(tray::Tray::<R>::default())
         .setup(move |app| {
             if !is_hidden {
@@ -170,6 +172,7 @@ pub fn build_as<R: Runtime>(
             commands::rename_feed,
             commands::unread,
             commands::save_position,
+            commands::note_position,
             commands::media_problem,
             commands::set_playing,
             commands::launch_at_login,
@@ -242,6 +245,8 @@ pub fn on_event<R: Runtime>(app: &AppHandle<R>, event: RunEvent) {
         // A click in the Dock, or the app was opened again.
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => window::reopened(app),
+        // However it ends, also when only the system says so. An update restarts the app without it.
+        RunEvent::Exit => listening::write(app),
         _ => {}
     }
 }

@@ -22,7 +22,8 @@ function ActionButton({ id, commands }: { id: keyof typeof en.commands.buttons; 
       onClick={run}
     >
       <Icon className={pressed ? "fill-primary text-primary" : "text-muted-foreground"} />
-      {name}
+      {/* As in the sidebar, only the icon stays where there is little room. */}
+      <span className="@max-[16rem]:sr-only">{name}</span>
     </Button>
   );
 }

@@ -122,6 +122,8 @@ export interface Api {
   restartToUpdate(): Promise<void>;
   /** How far the episode of an article was heard. Of a fraction, only the whole seconds count. */
   savePosition(articleId: string, seconds: number): Promise<void>;
+  /** The same, but only in memory until the app ends, so that it can be told each second. */
+  notePosition(articleId: string, seconds: number): Promise<void>;
   /** `item` is "episode" or a position in `ArticleView.media`. `null` when nothing is wrong. */
   mediaProblem(articleId: string, item: string, hash: string): Promise<ErrorCode | null>;
   /** For "Pause" in the menu of the icon. */

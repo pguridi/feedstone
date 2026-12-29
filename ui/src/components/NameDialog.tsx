@@ -38,7 +38,7 @@ export function NameDialog({ title, initial, save, isOptional = false, descripti
           returnFocus();
         }}
       >
-        <DialogTitle className="text-[15px]">{title}</DialogTitle>
+        <DialogTitle className="text-[0.9375rem]">{title}</DialogTitle>
         <form
           className="grid gap-4"
           onSubmit={(event) => {

@@ -22,6 +22,8 @@ export type DeckOptions = {
   onTime?: (second: number, length: number | null) => void;
   /** Keeps the second for the next time. */
   onSave?: (second: number, length: number | null) => void;
+  /** The same in between, often, for when the app ends before the next `onSave`. */
+  onNote?: (second: number, length: number | null) => void;
 };
 
 /** In milliseconds: how often the second is kept while it plays. */
@@ -37,7 +39,7 @@ const PATIENCE = 3_000;
  * One `<audio>` or `<video>` with what it plays. Rust reads for one source at a time, so a deck can be
  * replaced by another one: it then keeps its file and its second, and loads anew when it is wanted again.
  */
-export function createDeck(element: HTMLMediaElement, { api, onChange, onStart, onTime, onSave }: DeckOptions) {
+export function createDeck(element: HTMLMediaElement, { api, onChange, onStart, onTime, onSave, onNote }: DeckOptions) {
   let state = still;
   let media: Media | null = null;
   /** The number of its last source. */
@@ -71,12 +73,12 @@ export function createDeck(element: HTMLMediaElement, { api, onChange, onStart, 
   }
   const stop = (failure = state.failure) => set({ isOn: false, isWaiting: false, failure });
   const tell = () => onTime?.(second, length);
-  function save() {
-    savedAt = Date.now();
+  function save(isNote = false) {
+    if (!isNote) savedAt = Date.now();
     if (stoppedAt !== null && second < stoppedAt) return;
     // While it jumps, this second is only where it should go.
     if (!jump) stoppedAt = null;
-    onSave?.(second, length);
+    (isNote ? onNote : onSave)?.(second, length);
   }
 
   function goTo(to: number, isRepeated = false) {
@@ -195,7 +197,7 @@ export function createDeck(element: HTMLMediaElement, { api, onChange, onStart, 
       second = element.currentTime;
       tell();
       // The clock can also be set back.
-      if (!element.paused && Math.abs(Date.now() - savedAt) >= SAVE_EVERY) save();
+      if (!element.paused) save(Math.abs(Date.now() - savedAt) < SAVE_EVERY);
     },
     seeking() {
       // The controls of a video have jumped, and that counts more than ours. When the player cannot reach

@@ -28,6 +28,8 @@ describe.each<[string, Record<string, string>]>([
   test.each([
     ["--removed", "--removed-soft"], ["--added", "--added-soft"], ["--primary", "--background"],
     ["--muted-foreground", "--background"], ["--muted-foreground", "--muted"], ["--foreground", "--muted"],
+    // The notes of the item that is chosen in a menu.
+    ["--muted-foreground", "--accent"],
   ])("%s can be read on %s", (text, ground) => {
     expect(colours).toHaveProperty(text);
     expect(colours).toHaveProperty(ground);

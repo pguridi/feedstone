@@ -16,7 +16,8 @@ const Toaster = ({ toastOptions, ...props }: ToasterProps) => {
       containerAriaLabel={t("common.notifications")}
       toastOptions={{
         closeButtonAriaLabel: t("common.close"),
-        classNames: { description: "text-muted-foreground!" },
+        // The library gives letters a fixed size.
+        classNames: { toast: "text-[0.8125rem]!", description: "text-muted-foreground!", actionButton: "h-6! text-xs!" },
         ...toastOptions,
       }}
       className="toaster group"

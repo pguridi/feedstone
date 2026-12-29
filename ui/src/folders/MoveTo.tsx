@@ -26,7 +26,7 @@ export function MoveTo({ title, targets, onMove, onClose, returnFocus }: {
           returnFocus();
         }}
       >
-        <DialogTitle className="truncate px-3 pt-3 pb-1 text-[13px] leading-normal text-muted-foreground">
+        <DialogTitle className="truncate px-3 pt-3 pb-1 text-[0.8125rem] leading-normal text-muted-foreground">
           <bdi title={heading}>{heading}</bdi>
         </DialogTitle>
         <Command loop filter={(_, search, words) => matchName(words?.join(" ") ?? "", search)}>
