@@ -3,6 +3,7 @@ import { Children, memo, type ReactNode, useMemo, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import type { ArticleSource, ArticleView } from "@/api";
 import { SiteIcon } from "@/components/SiteIcon";
+import { folded } from "@/components/search";
 import { articleName } from "@/home/name";
 import { useMaybePlayer } from "@/player/context";
 import { useTopicList } from "@/topics/list";
@@ -75,12 +76,14 @@ const Body = memo(function Body({ article }: { article: ArticleView }) {
 /** Memoised for the same reason. `changed` takes the place of the title. */
 export const Header = memo(function Header({ article, titleId, changed }: { article: ArticleView; titleId?: string; changed?: ReactNode }) {
   const { t, i18n } = useTranslation();
-  const { title, opening, authors, site, published, updated, wordCount, isExcerpt, pageError, missing, sources, tags, icon } = article;
+  const { title, opening, authors, site, published, updated, wordCount, isExcerpt, pageError, missing, sources, icon } = article;
   const day = new Intl.DateTimeFormat(i18n.language, { dateStyle: "long" });
   const publishedDay = published && day.format(new Date(published));
   const updatedDay = updated && day.format(new Date(updated));
   const list = useTopicList();
   const topics = article.topics.flatMap((id) => list.get(id) ?? []);
+  const topicNames = topics.map(({ name }) => folded(name));
+  const tags = article.tags.filter((tag) => !topicNames.includes(folded(tag.trim())));
   const titleDirection = useDirection({ Text: title || opening });
   return (
     <header className="@container mb-[2em]">

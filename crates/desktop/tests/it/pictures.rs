@@ -151,7 +151,7 @@ fn icons(window: &WebviewWindow<MockRuntime>) -> Vec<String> {
 }
 
 fn thumbnails(window: &WebviewWindow<MockRuntime>) -> Vec<String> {
-    let home = call(window, "home", json!({ "cursor": null })).unwrap();
+    let home = call(window, "home", json!({ "cursor": null, "isBehind": false })).unwrap();
     files(&home["rest"], "thumbnail")
 }
 
@@ -423,7 +423,9 @@ fn an_article_gets_the_picture_of_its_page_when_it_is_opened() {
     let app = without_refreshes(Folder::new(), &web);
     let link = json!({ "link": "http://links.example/feed" });
     app.call("add_feed", link).unwrap();
-    let home = app.call("home", json!({ "cursor": null })).unwrap();
+    let home = app
+        .call("home", json!({ "cursor": null, "isBehind": false }))
+        .unwrap();
     let id = home["rest"][0]["id"].clone();
     assert_eq!(web.hits("/story"), 0);
     let open = json!({ "id": id, "asked": true });

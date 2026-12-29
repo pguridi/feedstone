@@ -279,7 +279,8 @@ impl Setup {
 
     /// The first page of Home.
     pub fn home(&self) -> Value {
-        self.call("home", json!({ "cursor": null })).unwrap()
+        self.call("home", json!({ "cursor": null, "isBehind": false }))
+            .unwrap()
     }
 
     pub fn titles(&self) -> Vec<String> {

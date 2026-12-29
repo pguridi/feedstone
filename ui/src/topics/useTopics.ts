@@ -17,7 +17,7 @@ const keepSame = (old: Topics | null, next: Topics): Topics =>
 export function useTopics(onStored: () => void) {
   const { t } = useTranslation();
   const api = useApi();
-  const { value: topics, failed, load, run } = useStored(api.topics, keepSame, onStored);
+  const { value: topics, failed, load, run, isStoring } = useStored(api.topics, keepSame, onStored);
   const [unstored, setUnstored] = useState<string[] | null>(null);
   /** How many choices were made. Each has all topics, so only the last one matters. */
   const count = useRef(0);
@@ -47,6 +47,7 @@ export function useTopics(onStored: () => void) {
     topics,
     failed,
     load,
+    isStoring,
     store,
     /** What the screen shows as chosen, stored or not. */
     chosen: unstored ?? topics?.chosen ?? [],

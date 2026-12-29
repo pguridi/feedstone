@@ -99,6 +99,18 @@ test("after a possible new owner the menu says why there is no topic, until one 
   expect(screen.queryByText(menu.lost_topic)).toBeNull();
 });
 
+test("the reason goes at once, before the topic is stored", async () => {
+  const base = createSampleApi();
+  await base.retryFeed("molino", true);
+  const answer = later<void>();
+  const { user } = await openMenu("El Molino", { setFeedTopic: () => answer.promise }, "one_list", base);
+  await user.click(item(/^Topic/));
+  await user.click(choice("News"));
+  await user.click(await options("El Molino"));
+  expect(item("Topic: News…")).not.toHaveAccessibleDescription();
+  await act(async () => answer.resolve());
+});
+
 test("a topic that is not stored is taken back, with a message", async () => {
   const { user } = await openMenu("Query Plan", { setFeedTopic: () => Promise.reject("storage") });
   await user.click(item(/^Topic/));

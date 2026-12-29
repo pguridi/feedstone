@@ -30,7 +30,7 @@ fn the_main_window_reaches_every_command() {
     let (_app, window) = window("main");
     let settings = call(&window, "settings", json!({})).unwrap();
     let ok = [
-        ("home", json!({ "cursor": null })),
+        ("home", json!({ "cursor": null, "isBehind": false })),
         ("saved", json!({ "cursor": null })),
         ("more_priority", json!({})),
         ("feeds", json!({})),

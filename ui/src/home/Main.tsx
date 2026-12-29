@@ -72,16 +72,16 @@ export const Main = memo(function Main({ layout, hasPictures = true, interval, c
   };
   const [isMenuOpen, setMenuOpen] = useState(false);
   const view = viewOf(screen);
-  // Other screens keep Home ready.
   const search = useSearch();
-  const articles = useArticles(view ?? "home", search.query);
+  const chosenTopics = useTopics(() => void reload());
+  const { topics } = chosenTopics;
+  // Other screens keep Home ready.
+  const articles = useArticles(view ?? "home", search.query, view === null || chosenTopics.isStoring);
   const selection = useSelection(articles);
   const folders = useTree(() => void reload(), closedFolders, onClosedFolders);
   const { tree, inFolders } = folders;
   const { unread, reload: countAgain } = useUnreadCounts(articles.changes, inFolders);
   const feeds = useFeeds(() => void reload(), interval);
-  const chosenTopics = useTopics(() => void reload());
-  const { topics } = chosenTopics;
   const topicList = useNamedTopics(topics?.all);
   /** For every change that shows in more than one place. */
   const reload = (options?: { isStale: boolean }) => {

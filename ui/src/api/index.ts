@@ -11,8 +11,11 @@ export { readerLimits, speedLimits } from "./types";
 
 /** Everything the UI can ask for. A call that fails rejects with an `ErrorCode`. */
 export interface Api {
-  /** The cursor pages `rest`, 100 at a time. */
-  home(cursor: string | null): Promise<Home>;
+  /**
+   * The cursor pages `rest`, 100 at a time. `isBehind` is whether the user does not see it: then it gives away no
+   * places in Priority, so that topics can be chosen one by one.
+   */
+  home(cursor: string | null, isBehind?: boolean): Promise<Home>;
   saved(cursor: string | null): Promise<Page>;
   morePriority(): Promise<Home>;
   /**

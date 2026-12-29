@@ -21,7 +21,7 @@ function hear(event: string, callback: () => void) {
 
 /** Calls the commands in `crates/desktop`. */
 export const tauriApi: Api = {
-  home: (cursor) => call("home", { cursor }),
+  home: (cursor, isBehind = false) => call("home", { cursor, isBehind }),
   saved: (cursor) => call("saved", { cursor }),
   morePriority: () => call("more_priority"),
   openArticle: (id, asked) => call("open_article", { id, asked }),

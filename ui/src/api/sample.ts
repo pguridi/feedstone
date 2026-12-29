@@ -100,6 +100,8 @@ export function createSampleApi(
   const doneTogether = new Map<string, Item[]>();
   /** IDs of topics, in the order of the list. */
   let chosen: string[] = [];
+  /** Those of when Home was last seen. */
+  let known: string[] = [];
   /** The picks of the day, each with its reason. */
   const picks = new Map<string, Reason>();
   const listeners = new Set<() => void>();
@@ -196,7 +198,12 @@ export function createSampleApi(
     };
   }
 
-  function home(cursor: string | null) {
+  function home(cursor: string | null, isBehind = false) {
+    if (cursor === null && !isBehind) {
+      // Only the free places: what is there stays.
+      if (chosen.some((id) => !known.includes(id))) pick(PICKS - picks.size);
+      known = chosen;
+    }
     const rest = page(cursor, (item) => isListed(item) && !picks.has(item.id));
     return {
       priority: items.filter((item) => isListed(item) && picks.has(item.id)).map(card),
@@ -346,7 +353,7 @@ export function createSampleApi(
   const countUnread = (inside: Set<string>) => listedIn(inside).filter((item) => !item.read).length;
 
   return {
-    home: async (cursor) => home(cursor),
+    home: async (cursor, isBehind) => home(cursor, isBehind),
     saved: async (cursor) => page(cursor, (item) => item.saved),
     morePriority: async () => {
       pick(PICKS);
@@ -409,7 +416,7 @@ export function createSampleApi(
       return changeFeed(id, { topicChoice: structuredClone(topic) });
     },
     topics: async () => {
-      const own = present().map((feed) => ({ id: feed.id, topics: topicsOf(feed) }));
+      const own = present().map((feed) => ({ ...feed, topics: topicsOf(feed) }));
       const count = (isIn: (topics: string[]) => boolean) => own.filter(({ topics }) => isIn(topics)).length;
       const numbers = sampleTopics.map(({ id }) => [id, count((topics) => topics.some((one) => one === id || above(one) === id))] as const);
       const suggested = sampleTopics
@@ -421,15 +428,12 @@ export function createSampleApi(
         chosen,
         suggested: suggested.map(({ id }) => id),
         feeds: Object.fromEntries(numbers.filter(([, feeds]) => feeds > 0)),
-        without: own.filter(({ topics }) => topics.length === 0).map(({ id }) => id),
+        without: own.filter(({ topics, topicChoice }) => topics.length === 0 && topicChoice.type !== "none").map(({ id }) => id),
       });
     },
     setTopics: async (ids) => {
       if (ids.length > sampleTopics.length || !ids.every(isTopic)) return fail("not_allowed");
-      const hasNew = ids.some((id) => !chosen.includes(id));
       chosen = sampleTopics.map(({ id }) => id).filter((id) => ids.includes(id));
-      // Only the free places: what is there stays.
-      if (hasNew) pick(PICKS - picks.size);
       announce();
     },
     renameFeed: async (id, name) => {

@@ -29,14 +29,21 @@ use crate::{
 type Answer<T> = Result<T, ErrorCode>;
 
 #[tauri::command(async)]
-pub fn home<R: Runtime>(app: AppHandle<R>, cursor: Option<String>) -> Answer<Home> {
+pub fn home<R: Runtime>(
+    app: AppHandle<R>,
+    cursor: Option<String>,
+    is_behind: bool,
+) -> Answer<Home> {
     let cursor = parse_cursor(cursor)?;
     // It can take long, and the user may close the window meanwhile.
     let backend = backend(&app)?;
     let now = Timestamp::now();
-    if cursor.is_none() && !window::is_shown(&app) {
-        // The UI loads it again when the window is shown.
-        changes::tell(&app, News::Articles);
+    let is_hidden = !window::is_shown(&app);
+    if cursor.is_none() && (is_hidden || is_behind) {
+        if is_hidden {
+            // The UI loads it again when the window is shown.
+            changes::tell(&app, News::Articles);
+        }
         return Ok(backend.store.look_at_home(local_day(now))?.into());
     }
     Ok(backend.store.home(now, local_day(now), cursor)?.into())

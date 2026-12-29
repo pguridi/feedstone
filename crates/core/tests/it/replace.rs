@@ -829,6 +829,8 @@ fn undo_leaves_a_pick_that_another_feed_got() {
     let replaced = t.replace(list).unwrap();
     assert_eq!(t.picks_of(FIRST)[&story].0, Some(replaced.new));
     t.store.set_topics(&["rust"]).unwrap();
+    // Choosing is over when Home is seen.
+    t.open_home(FIRST);
     t.store.close_day(FIRST).unwrap();
     let picks = t.picks_of(FIRST);
     assert_eq!(picks[&story].0, Some(news));

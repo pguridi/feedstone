@@ -4,7 +4,7 @@ import type { Api, CatalogueTopic, Topics } from "../api";
 import { createSampleApi } from "../api/sample";
 import { feedRow, languages } from "../feeds/testing";
 import { nameOf } from "../folders/testing";
-import { feed, goHome, later, setUpBrowser, showMain, tabTo, title, withoutFeeds } from "../home/testing";
+import { announce, feed, goHome, later, setUpBrowser, showMain, tabTo, title, withoutFeeds } from "../home/testing";
 import i18n from "../i18n";
 import en from "../locales/en.json";
 
@@ -96,20 +96,42 @@ test("a chosen topic without feeds leads to them in Discover", async () => {
   expect(screen.getByRole("button", { name: "Discover" })).toHaveFocus();
 });
 
-test("topics of the feeds are suggested, and chosen with one key", async () => {
+test("topics of the feeds are suggested, and chosen and removed with one key", async () => {
   const { api, user } = await showTopics();
   const names = () => suggestions().getAllByRole("button").map((button) => button.textContent);
+  const suggestion = (name: string) => suggestions().getByRole("button", { name });
   expect(names()).toEqual(["Programming", "Food"]);
-  suggestions().getByRole("button", { name: "Programming" }).focus();
+  suggestion("Programming").focus();
   await user.keyboard("{Enter}");
   expect(box("Programming")).toBeChecked();
-  expect(names()).toEqual(["Food"]);
-  // The focus goes to the next one, and after the last one to the name of the section.
-  expect(suggestions().getByRole("button", { name: "Food" })).toHaveFocus();
-  await user.keyboard("{Enter}");
-  await waitFor(async () => expect((await api.topics()).chosen).toEqual(["programming", "food"]));
-  expect(section().queryByRole("group", { name: texts.suggested })).toBeNull();
-  expect(section().getByRole("heading", { name: texts.title })).toHaveFocus();
+  await waitFor(async () => expect((await api.topics()).chosen).toEqual(["programming"]));
+  // Nothing goes away, so nothing moves under the pointer, and the focus stays.
+  expect(names()).toEqual(["Programming", "Food"]);
+  expect(suggestion("Programming")).toHaveAttribute("aria-pressed", "true");
+  expect(suggestion("Programming")).toHaveFocus();
+  await user.click(box("Food"));
+  expect(suggestion("Food")).toHaveAttribute("aria-pressed", "true");
+  await user.click(suggestion("Programming"));
+  expect(box("Programming")).not.toBeChecked();
+  expect(suggestion("Programming")).toHaveAttribute("aria-pressed", "false");
+  await waitFor(async () => expect((await api.topics()).chosen).toEqual(["food"]));
+  expect(names()).toEqual(["Programming", "Food"]);
+  // The next visit suggests only what is not chosen.
+  await user.click(goHome());
+  await user.click(screen.getByRole("button", { name: "Settings" }));
+  expect(names()).toEqual(["Programming"]);
+});
+
+test("a suggestion that a chosen first level includes cannot be removed alone", async () => {
+  const base = createSampleApi();
+  for (const id of ["desk", "faro"]) await base.setFeedTopic(id, { type: "topic", id: "space" });
+  const { api, user } = await showTopics({}, base);
+  const space = () => suggestions().getByRole("button", { name: "Space" });
+  await user.click(box("Science"));
+  expect(space()).toHaveAttribute("aria-pressed", "true");
+  expect(space()).toHaveAttribute("aria-disabled", "true");
+  await user.click(space());
+  await waitFor(async () => expect((await api.topics()).chosen).toEqual(["science"]));
 });
 
 test("a suggestion from the second level shows where it is", async () => {
@@ -184,11 +206,34 @@ describe("the feeds without a topic", () => {
 
   test.each(languages)("in %s, a single feed is not counted among many", async (language, all) => {
     await i18n.changeLanguage(language);
-    const { only_known, only_without } = all.settings.topics;
-    const { api } = await showTopics({ feeds: async () => [feed({ id: "query" })] });
+    const { only_known, only_without, only_none } = all.settings.topics;
+    let mine = [feed({ id: "query", topics: ["databases"] })];
+    const { api } = await showTopics({ feeds: async () => mine });
     expect(section().getByText(only_known)).toBeVisible();
-    await act(() => api.setFeedTopic("query", { type: "none" }));
+    mine = [feed({ id: "query" })];
+    await announce(api);
     expect(await section().findByText(only_without)).toBeVisible();
+    expect(section().getByRole("button", { name: all.settings.topics.show_only })).toBeVisible();
+    mine = [feed({ id: "query", topicChoice: { type: "none" } })];
+    await act(() => api.setFeedTopic("query", { type: "none" }));
+    expect(await section().findByText(only_none)).toBeVisible();
+    expect(section().queryByRole("button", { name: all.settings.topics.show_only })).toBeNull();
+  });
+
+  test("are without those that the user wants to have none", async () => {
+    const base = createSampleApi();
+    const none = { type: "none" } as const;
+    await base.setFeedTopic("desk", none);
+    // This one would have a topic.
+    await base.setFeedTopic("query", none);
+    const { api, user } = await showTopics({}, base);
+    expect(section().getByText("3 of your 11 feeds have a topic. For 2 you chose “None”.")).toBeVisible();
+    for (const id of ["cuaderno", "faro", "oficina", "daftar", "old_tree"]) await act(() => api.setFeedTopic(id, none));
+    expect(await section().findByText("3 of your 11 feeds have a topic. For 7 you chose “None”.")).toBeVisible();
+    await user.click(section().getByRole("button", { name: "Show the other one" }));
+    const main = within(screen.getByRole("main"));
+    expect(await main.findByText("Paper Boats")).toBeVisible();
+    expect(main.queryByText("Desk Software")).toBeNull();
   });
 
   test("a folder has no way there to make one that would not show", async () => {
@@ -291,6 +336,20 @@ describe("a choice that is not stored", () => {
   });
 });
 
+test("an older choice that is not stored does not win over a newer one", async () => {
+  const answers = [later<void>(), later<void>()];
+  const waiting = answers.map(({ promise }) => promise);
+  const { user } = await showTopics({ setTopics: () => waiting.shift()! });
+  await user.click(box("Science"));
+  await user.click(box("Food"));
+  await act(async () => answers[0]!.reject("storage"));
+  expect(section().queryByRole("alert")).toBeNull();
+  expect(box("Science")).toBeChecked();
+  expect(box("Food")).toBeChecked();
+  await act(async () => answers[1]!.resolve());
+  expect(section().queryByRole("alert")).toBeNull();
+});
+
 test("quick choices all count", async () => {
   const answers = [later<void>(), later<void>()];
   const promises = answers.map(({ promise }) => promise);
@@ -326,9 +385,14 @@ test.each(languages)("in %s, topics have their names", async (language, all) => 
   expect(section().getByRole("button", { name: i18n.t("settings.topics.find", { topic: names[language] }) })).toBeVisible();
 });
 
-test("the screen says what a change does to the picks of today", async () => {
+test("the screen says what a choice does, what a topic belongs to and what the numbers are", async () => {
   await showTopics();
-  expect(section().getByText(/What is there today stays: the next picks follow your topics, and so does “Show more”/)).toBeVisible();
+  const text = section().getByText(texts.text);
+  expect(text).toHaveTextContent(/The next picks and “Show more” follow your choice/);
+  expect(text).toHaveTextContent(/A topic belongs to a feed, so all its articles count/);
+  expect(text).toHaveTextContent(/The numbers are feeds that you follow/);
+  // Until the day is closed they can change.
+  expect(text).not.toHaveTextContent(/stay/);
 });
 
 describe("names of others", () => {
@@ -350,6 +414,6 @@ describe("names of others", () => {
     expect(boxes[0]).toHaveAccessibleDescription("1,234 feeds");
     expect(section().queryByText("unknown")).toBeNull();
     // A feed that is not there any more is not counted.
-    expect(section().getByText("11 of your 11 feeds have a topic.")).toBeVisible();
+    expect(section().getByText("4 of your 11 feeds have a topic.")).toBeVisible();
   });
 });

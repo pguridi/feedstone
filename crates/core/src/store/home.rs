@@ -29,7 +29,8 @@ const JUST_NOW: SignedDuration = SignedDuration::from_mins(5);
 
 impl Store {
     /// Home on the user's local day, with the page of `rest` that starts at `cursor`. A call without
-    /// a cursor starts the day, and fills its set until `close_day`.
+    /// a cursor starts the day, and fills its set until `close_day`. It is for a Home that the user sees: then
+    /// choosing topics is over.
     pub fn home(
         &self,
         now: Timestamp,
@@ -38,8 +39,13 @@ impl Store {
     ) -> Result<Home, StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let is_exhausted = cursor.is_none() && fill(&tx, now, local_day)?.is_exhausted;
-        self.load_home(tx, now, local_day, cursor, is_exhausted)
+        if cursor.is_some() {
+            return self.load_home(tx, now, local_day, cursor, false);
+        }
+        let is_exhausted = self.fill(&tx, now, local_day)?.is_exhausted;
+        let home = self.load_home(tx, now, local_day, None, is_exhausted)?;
+        *self.choice() = None;
+        Ok(home)
     }
 
     /// The first page of Home as it is, for when nobody sees it: it gives away no places.
@@ -53,7 +59,7 @@ impl Store {
     pub fn more_priority(&self, now: Timestamp, local_day: Date) -> Result<Home, StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut filled = fill(&tx, now, local_day)?;
+        let mut filled = self.fill(&tx, now, local_day)?;
         if filled.had_started {
             // The user has asked for these, so the next refresh takes nothing back.
             note_refresh(&tx, now, local_day, false)?;
@@ -61,7 +67,9 @@ impl Store {
                 filled.is_exhausted = pick(&tx, now, local_day, PICKS, false)?;
             }
         }
-        self.load_home(tx, now, local_day, None, filled.is_exhausted)
+        let home = self.load_home(tx, now, local_day, None, filled.is_exhausted)?;
+        *self.choice() = None;
+        Ok(home)
     }
 
     /// Tells that a refresh of all feeds has ended, also when some failed. `local_day` is the day
@@ -72,35 +80,31 @@ impl Store {
     /// With chosen topics, the set also changes then, once: what the user has not opened, saved or finished of the
     /// picks of this day goes, and all is chosen again. Not when the set was started just after another refresh,
     /// nor after "show more". Picks that nothing new replaces come back.
+    ///
+    /// While the user chooses topics, the set waits for the next `home`.
     pub fn close_day(&self, local_day: Date) -> Result<(), StoreError> {
         let now = Timestamp::now();
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let is_full = is_full(&tx, local_day)?;
-        if is_full == Some(true) {
+        if let Some(choice) = &mut *self.choice()
+            && set_size(&tx, local_day)? > 0
+        {
+            choice.refreshed = Some(local_day);
             return Ok(());
         }
-        let has_topics = !chosen(&tx)?.is_empty();
-        let size = set_size(&tx, local_day)?;
-        // Also when nobody has opened Home yet: picks would expire unseen.
-        if size == 0 {
-            if has_topics {
-                note_refresh(&tx, now, local_day, false)?;
-                tx.commit()?;
-            }
-            return Ok(());
-        }
-        // A larger set is from "show more" too, in a version that did not note it yet.
-        let taken = match has_topics && is_full.is_none() && size <= PICKS {
-            true => take_back(&tx, now, local_day)?,
-            false => vec![],
-        };
-        fill_places(&tx, now, local_day)?;
-        keep_old_picks(&tx, now, local_day, &taken)?;
-        // It can be empty by now, when the feeds of all its picks were removed.
-        note_refresh(&tx, now, local_day, set_size(&tx, local_day)? > 0)?;
+        close(&tx, now, local_day)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Fills the day for a user who sees it, so choosing topics is over. A refresh that ended meanwhile counts now,
+    /// unless its day is over.
+    fn fill(&self, tx: &Transaction, now: Timestamp, today: Date) -> rusqlite::Result<Filled> {
+        let refreshed = self.choice().as_ref().and_then(|choice| choice.refreshed);
+        if refreshed == Some(today) {
+            close(tx, now, today)?;
+        }
+        fill(tx, now, today)
     }
 
     /// The saved articles, also those that are done or whose feed was removed.
@@ -177,6 +181,32 @@ fn set_size(tx: &Transaction, day: Date) -> rusqlite::Result<u32> {
         .query_row([Day(day)], |row| row.get(0))
 }
 
+/// What `close_day` does to the set.
+fn close(tx: &Transaction, now: Timestamp, day: Date) -> rusqlite::Result<()> {
+    let is_full = is_full(tx, day)?;
+    if is_full == Some(true) {
+        return Ok(());
+    }
+    let has_topics = !chosen(tx)?.is_empty();
+    let size = set_size(tx, day)?;
+    // Also when nobody has opened Home yet: picks would expire unseen.
+    if size == 0 {
+        if has_topics {
+            note_refresh(tx, now, day, false)?;
+        }
+        return Ok(());
+    }
+    // A larger set is from "show more" too, in a version that did not note it yet.
+    let taken = match has_topics && is_full.is_none() && size <= PICKS {
+        true => take_back(tx, now, day)?,
+        false => vec![],
+    };
+    fill_places(tx, now, day)?;
+    keep_old_picks(tx, now, day, &taken)?;
+    // It can be empty by now, when the feeds of all its picks were removed.
+    note_refresh(tx, now, day, set_size(tx, day)? > 0)
+}
+
 struct Filled {
     had_started: bool,
     /// Whether nothing is left that could be picked. Known only after looking for it.
@@ -186,6 +216,7 @@ struct Filled {
 /// Starts the set of `today` with what is unfinished, and fills it up. Does nothing once the day
 /// has started and is closed.
 fn fill(tx: &Transaction, now: Timestamp, today: Date) -> rusqlite::Result<Filled> {
+    reopen_for_new_topics(tx, now, today)?;
     if set_size(tx, today)? > 0 {
         let is_closed = is_full(tx, today)? == Some(true);
         return Ok(Filled {
@@ -256,18 +287,19 @@ fn forget_early_refresh(tx: &Transaction, now: Timestamp, day: Date) -> rusqlite
     Ok(())
 }
 
-/// Lets the day that was closed last take picks into its free places, until the next refresh ends. Nothing is taken
-/// back for that. One that was closed in the future is of a clock that was ahead.
-pub(super) fn reopen_last_day(tx: &Transaction, now: &Time) -> rusqlite::Result<()> {
+/// When the user chose topics after the day was closed, it takes picks into its free places until the next refresh
+/// ends. Nothing is taken back for that. One that is no longer chosen does not count, nor does a day that was closed
+/// in the future, by a clock that was ahead.
+fn reopen_for_new_topics(tx: &Transaction, now: Timestamp, day: Date) -> rusqlite::Result<()> {
     tx.prepare_cached(
         "UPDATE closed_day SET
-             is_full = 0, updated_at = ?1, device_id = (SELECT id FROM device)
-         WHERE is_full AND id = (
-             SELECT id FROM closed_day WHERE deleted_at IS NULL AND updated_at <= ?1
-             ORDER BY updated_at DESC LIMIT 1
+             is_full = 0, updated_at = ?2, device_id = (SELECT id FROM device)
+         WHERE day = ?1 AND deleted_at IS NULL AND is_full AND EXISTS (
+             SELECT 1 FROM interest
+             WHERE kind = 'topic' AND deleted_at IS NULL AND updated_at > closed_day.updated_at
          )",
     )?
-    .execute([now])?;
+    .execute(params![Day(day), Time(now)])?;
     Ok(())
 }
 

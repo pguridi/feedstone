@@ -173,7 +173,7 @@ One row, only with the owner's approval (question 6):
 
 ## Review focus
 
-1. Topics are chosen in the afternoon, when the day is closed: free places fill at once. If there are none, "Show more" follows the topics, and the screen says that the next picks do.
+1. Topics are chosen in the afternoon, when the day is closed: free places fill when the user next sees Home, not behind the settings, so that two topics chosen one after the other give the same day as both at once. If there are none, "Show more" follows the topics, and the screen says that the next picks do.
 2. On the first day all articles of new feeds count as old, so Priority is empty: the note says that picks come with new articles.
 3. The set changes while somebody reads or moves through the list: the open article stays, and the selection does not jump to the top.
 4. The app runs through midnight, or the clock is wrong: the set of a day changes at most once.
@@ -238,6 +238,7 @@ fn topics_of(conn: &Connection, feed: Uuid) -> rusqlite::Result<Vec<&'static str
 
 - `topics_of` gives the topic by hand if `topic_at` is after `new_owner_at`, or else those of the catalogue if `new_owner_at` is null: by the address of the feed there, or one of its others (`also`).
 - When the clock was ahead as a new owner was noted, `topic_at` is just after it. The next owner ends such a topic too.
+- `without` leaves out the feeds for which the user chose "None".
 - `suggested` has the topics of at least two followed feeds that are not chosen, the most frequent first, at most 6.
 - `last_pick` is the newest `first_day`, up to today, of the picks with that `feed_id`. Picks that were taken back do not count.
 - `close_day` with chosen topics, all in one transaction:
@@ -246,7 +247,8 @@ fn topics_of(conn: &Connection, feed: Uuid) -> rusqlite::Result<Vec<&'static str
   - With a set and `is_full = 0`, or with more than 10 picks, it fills free places and closes. "Show more" stores that row too, so nothing is taken back after it.
   - Otherwise it takes back the picks with `first_day` today whose article is not read, saved or done, chooses again, and closes. Places that are still free go back to the newest of those picks, also when they passed the 3 days.
   - A day that is empty after filling is stored with `is_full = 0`.
-- A new topic opens the last closed day, but none that was closed in the future.
+- A new topic opens the closed day when the user next sees Home (owner to confirm). The day opens when a topic that is still chosen is newer than its closing, so this also holds when the app ended meanwhile, and a day that was closed in the future stays closed. Each choice is stored at once.
+- `home` has `is_behind`: true while another screen covers Home or a choice is on its way. Then it gives away no places, as with a closed window. A refresh that ends between the first choice and the next Home does not change a set that has started: it counts when Home is seen, if that is on the same day. That it ended is kept only in memory: after a restart, the next refresh does it.
 - When a feed is replaced or two addresses are merged, `feed_id` of its picks becomes the feed that stays. Undo gives them back, with the copies of later days, but not a pick that another feed got since.
 - A topic by hand goes along when a feed is replaced or two addresses are merged, with the time of now, but only if it still counts by the rule of `topics_of`. A feed that has its own keeps it. Undo gives back what was there, with its old time.
 - `add` and `move_picks` take the reason and `feed_id` along. A pick that is made again gets the new ones.
@@ -268,7 +270,7 @@ fn topics_of(conn: &Connection, feed: Uuid) -> rusqlite::Result<Vec<&'static str
 ### Task 2: Topics in the UI
 
 - [x] Write a failing test in `desktop` that unknown topics are refused by both commands.
-- [x] Write failing tests for Settings: choose and remove with the keyboard only; "all of it" for a first level; the number of feeds, and "none yet" with its way to Discover; suggestions; "Show the other 19" opens Feeds with only those; an error keeps the choice on the screen.
+- [x] Write failing tests for Settings: choose and remove with the keyboard only; "all of it" for a first level; the number of feeds, and "no feeds yet" with its way to Discover; suggestions; "Show the other 19" opens Feeds with only those; an error keeps the choice on the screen.
 - [x] Write failing tests for the menu of a feed: "Automatic" names the topic; "None"; the reason after a possible new owner.
 - [x] Write failing tests for the rest: the first run keeps its topics; the reason and the reader in three languages; the empty Priority offers "Choose topics" beside "Choose feeds"; numbers 1 to 3 of the review focus; the largest letters at 640 by 480.
 - [x] Implement, with samples in the sample API and `UPDATE_TYPES=1`. Commit: `feat: choose topics`.

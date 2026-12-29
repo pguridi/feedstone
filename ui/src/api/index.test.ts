@@ -93,7 +93,7 @@ test("inside Tauri each method calls its own command, and no permission is left 
   for (const call of Object.values(methods)) await call();
 
   expect(calls).toEqual([
-    ["home", { cursor: null }],
+    ["home", { cursor: null, isBehind: false }],
     ["saved", { cursor: "c" }],
     ["more_priority", {}],
     ["open_article", { id: "1", asked: true }],

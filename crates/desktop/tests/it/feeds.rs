@@ -232,7 +232,7 @@ fn a_database_that_cannot_be_opened_is_reported_and_kept() {
     let setup = Setup::open(folder, || Ok(()));
     feedstone_desktop::start(setup.app.handle());
     for (command, args) in [
-        ("home", json!({ "cursor": null })),
+        ("home", json!({ "cursor": null, "isBehind": false })),
         ("feeds", json!({})),
         ("settings", json!({})),
         ("refresh", json!({})),

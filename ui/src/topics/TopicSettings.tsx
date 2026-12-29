@@ -1,6 +1,5 @@
-import { ChevronDownIcon, PlusIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, PlusIcon } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { Choice } from "@/components/Choice";
 import { LoadFailed } from "@/components/LoadFailed";
@@ -59,28 +58,22 @@ function TopicChoices({ topics, choice: { chosen, choose }, feeds, onFind, onSho
   const [open, setOpen] = useState<ReadonlySet<string>>(() =>
     new Set(chosen.flatMap((id) => above(id) ?? [])));
   const isIncluded = ({ parent }: NamedTopic) => parent !== null && chosen.includes(parent);
-  const suggestions = useRef<HTMLDivElement>(null);
+  /** Whether its articles are picked. */
+  const isOn = (topic: NamedTopic) => chosen.includes(topic.id) || isIncluded(topic);
   const uid = useId();
 
   /** Chooses a topic, or takes it back. One of the first level takes the place of those below it. */
   const toggle = (id: string) =>
     choose(chosen.includes(id) ? chosen.filter((other) => other !== id) : [...chosen.filter((other) => above(other) !== id), id]);
 
-  const suggested = topics.suggested
-    .flatMap((id) => list.get(id) ?? [])
-    .filter((topic) => !chosen.includes(topic.id) && !isIncluded(topic));
-  /** The button goes away, so the next one gets the focus. */
-  const take = ({ id, parent }: NamedTopic, index: number) => {
-    flushSync(() => {
-      if (parent) setOpen(new Set([...open, parent]));
-      toggle(id);
-    });
-    const buttons = suggestions.current?.querySelectorAll("button");
-    (buttons?.[Math.min(index, buttons.length - 1)] ?? document.getElementById(TOPICS_TITLE)!).focus();
-  };
+  /** Those of the start stay, chosen or not, so that the list does not move under the pointer. */
+  const [suggested] = useState(() =>
+    topics.suggested.flatMap((id) => list.get(id) ?? []).filter((topic) => !isOn(topic)));
 
-  const without = topics.without.filter((id) => feeds?.some((feed) => feed.id === id)).length;
   const total = feeds?.length ?? 0;
+  const known = feeds?.filter(({ topics }) => topics.length > 0).length ?? 0;
+  const withNone = feeds?.filter(({ topicChoice }) => topicChoice.type === "none").length ?? 0;
+  const without = total - known - withNone;
 
   const row = (topic: NamedTopic) => {
     const { id, name } = topic;
@@ -100,7 +93,7 @@ function TopicChoices({ topics, choice: { chosen, choose }, feeds, onFind, onSho
           <div className="min-w-0 flex-1">
             <Choice
               name={name} text={words.filter(Boolean).join(" · ")}
-              checked={isChosen || isIncluded(topic)} disabled={isIncluded(topic)} onChange={() => toggle(id)}
+              checked={isOn(topic)} disabled={isIncluded(topic)} onChange={() => toggle(id)}
             />
           </div>
           {/* Its room stays also without it, so that the numbers stand in one column. */}
@@ -130,26 +123,45 @@ function TopicChoices({ topics, choice: { chosen, choose }, feeds, onFind, onSho
   return (
     <>
       {suggested.length > 0 && (
-        <div ref={suggestions} role="group" aria-labelledby={`${uid}-suggested`} className="mt-3 flex flex-wrap items-center gap-1.5">
+        <div role="group" aria-labelledby={`${uid}-suggested`} className="mt-3 flex flex-wrap items-center gap-1.5">
           <span id={`${uid}-suggested`} className="me-1 text-muted-foreground">{t("settings.topics.suggested")}</span>
-          {suggested.map((topic, index) => (
-            <Button key={topic.id} size="xs" variant="outline" wraps onClick={() => take(topic, index)} onKeyDown={ignoreHeldKey}>
-              <PlusIcon aria-hidden />
-              <bdi className="min-w-0 wrap-anywhere">{topic.name}</bdi>
-            </Button>
-          ))}
+          {suggested.map((topic) => {
+            const { id, name, parent } = topic;
+            const isFixed = isIncluded(topic);
+            const Icon = isOn(topic) ? CheckIcon : PlusIcon;
+            return (
+              <Button
+                key={id} size="xs" variant="outline" wraps aria-pressed={isOn(topic)} aria-disabled={isFixed || undefined}
+                onClick={() => {
+                  if (isFixed) return;
+                  if (parent) setOpen(new Set([...open, parent]));
+                  toggle(id);
+                }}
+                onKeyDown={ignoreHeldKey}
+              >
+                <Icon aria-hidden />
+                <bdi className="min-w-0 wrap-anywhere">{name}</bdi>
+              </Button>
+            );
+          })}
         </div>
       )}
       <ul className="-mx-3 mt-3">{all.filter(({ parent }) => parent === null).map(row)}</ul>
       {total > 0 && (
         <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
           <p className="text-muted-foreground">
-            {total === 1 ? t(without > 0 ? "settings.topics.only_without" : "settings.topics.only_known")
-              : t("settings.topics.known", { count: total - without, total })}
+            {total === 1
+              ? t(`settings.topics.${without > 0 ? "only_without" : withNone > 0 ? "only_none" : "only_known"}`)
+              : [
+                  t("settings.topics.known", { count: known, total }),
+                  withNone > 0 && t("settings.topics.chose_none", { count: withNone, none: t("feeds.topic.none") }),
+                ].filter(Boolean).join(" ")}
           </p>
           {without > 0 && (
             <Button size="sm" variant="outline" wraps onClick={onShowWithout} onKeyDown={ignoreHeldKey}>
-              {t("settings.topics.show_others", { count: without })}
+              {total === 1 ? t("settings.topics.show_only")
+                : without === 1 ? t("settings.topics.show_remaining")
+                : t("settings.topics.show_others", { count: without })}
             </Button>
           )}
         </div>
