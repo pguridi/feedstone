@@ -95,6 +95,19 @@ fn another_one_that_stopped_here_is_no_help() {
     assert_eq!(t.replacement(dead), None);
 }
 
+/// The check of the catalogue saw it work, but here it is still stopped.
+#[test]
+fn a_followed_one_that_stopped_before_the_last_check_is_no_help() {
+    let t = TestStore::new();
+    let dead = t.follow("xataka_ia");
+    let other = t.follow("xataka");
+    t.stop(other, checked() - SignedDuration::from_secs(1));
+    assert_eq!(t.replacement(dead), None);
+    // Once it is removed, nothing here says that it still fails.
+    t.store.remove_feed(other).unwrap();
+    assert_eq!(t.replacement(dead), Some("xataka"));
+}
+
 /// The user follows it through another address, which works, but a replacement brings the one of the
 /// catalogue.
 #[test]
