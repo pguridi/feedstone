@@ -135,11 +135,11 @@ const CARDS: usize = 100;
 
 impl Store {
     /// What these articles show in a list now. Left out is one that is not there, or that belongs to the story of
-    /// another one by now.
+    /// another one by now. It waits for nobody who writes.
     pub fn card_pictures(&self, articles: &[Uuid]) -> Result<Vec<CardPictures>, StoreError> {
         let mut found = vec![];
         for articles in articles.chunks(CARDS) {
-            let conn = self.conn();
+            let conn = self.counts();
             let has_pictures = settings::stored(&conn)?.list_pictures;
             let ids: Vec<_> = articles.iter().map(|id| id.simple().to_string()).collect();
             let mut cards = conn.prepare_cached(

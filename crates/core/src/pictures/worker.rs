@@ -134,7 +134,8 @@ impl Pictures {
             let mut run = Run::new(self)?;
             while run.look(&mut teller).await? {}
             blocking(|| run.settle(true))?;
-            if teller.is_news {
+            // The next round tells it otherwise.
+            if teller.is_news && !self.calls().is_called {
                 sleep_until(teller.next().into()).await;
                 teller.tell();
             }
@@ -371,7 +372,10 @@ struct Run<'a> {
     room: Arc<Room>,
     began: Timestamp,
     tried: HashSet<JobKey>,
+    /// Those that nobody has explained yet: no answer came since.
     unreached: Vec<(Job, Unreached)>,
+    /// Whether a job failed because this computer was offline, and the network is back.
+    was_offline: bool,
     /// Whether the disk was found to have room.
     can_write: bool,
 }
@@ -400,6 +404,7 @@ impl<'a> Run<'a> {
             pictures,
             tried: HashSet::new(),
             unreached: vec![],
+            was_offline: false,
             can_write: false,
         })
     }
@@ -421,8 +426,10 @@ impl<'a> Run<'a> {
         let thumbnails = blocking(|| tools.store.thumbnail_jobs(self.began, tools.now()))?;
         let thumbnails = thumbnails.into_iter().map(Job::Thumbnail);
         self.do_all(thumbnails, teller).await?;
+        // A refresh may have heard somebody while no job ended.
+        blocking(|| self.settle(false))?;
         let is_called = self.pictures.calls().is_called;
-        if is_called && self.was_offline() {
+        if is_called && self.was_offline {
             // This run would not ask them again. The next one starts at once, because of the call.
             return Ok(false);
         }
@@ -522,22 +529,10 @@ impl<'a> Run<'a> {
     /// Whether so many hosts are silent that this computer may be offline. Icons and thumbnails each find that
     /// out, so that dead sites do not end the thumbnails.
     fn is_silent(&self, is_icon: bool) -> bool {
-        // Whoever answered since then shows that there is a network now, whatever it says about the others.
-        let last_answer = self.pictures.tools.pace.last_answer();
-        let unreached = self.unreached.iter().filter(|(job, unreached)| {
-            job.is_icon() == is_icon && last_answer.is_none_or(|at| at < unreached.start)
-        });
+        let unreached = self.unreached.iter();
+        let unreached = unreached.filter(|(job, _)| job.is_icon() == is_icon);
         let hosts = unreached.map(|(_, unreached)| &unreached.host);
         hosts.collect::<HashSet<_>>().len() >= SILENT
-    }
-
-    /// Whether somebody was asked while this computer was offline, and the network came back afterwards.
-    fn was_offline(&self) -> bool {
-        let last_answer = self.pictures.tools.pace.last_answer();
-        self.unreached.iter().any(|(_, unreached)| {
-            unreached.fault(last_answer) == Fault::Ours
-                && last_answer.is_some_and(|at| at > unreached.end)
-        })
     }
 
     /// Moves a job to the front that may show that there is a network: the last one whose host and feed are not
@@ -638,10 +633,12 @@ impl<'a> Run<'a> {
         }
         for (job, unreached) in std::mem::take(&mut self.unreached) {
             let fault = unreached.fault(last_answer);
-            if fault != Fault::Host && !is_end {
+            let is_explained = last_answer.is_some_and(|at| at >= unreached.start);
+            if !is_explained && !is_end {
                 self.unreached.push((job, unreached));
                 continue;
             }
+            self.was_offline |= is_explained && fault == Fault::Ours;
             let answer = last_answer.filter(|_| fault != Fault::Ours);
             let was_doubted = {
                 let mut calls = self.pictures.calls();

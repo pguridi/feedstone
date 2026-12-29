@@ -104,7 +104,7 @@ pub struct Skipped {
     pub feeds: usize,
 }
 
-/// The database. Its methods block, and run one at a time, except `search` and `unread`: these have
+/// The database. Its methods block, and run one at a time, except `search`, `unread` and `card_pictures`: these have
 /// connections of their own, which only read, so that nothing waits for them.
 pub struct Store {
     searches: search::Searches,
@@ -165,7 +165,7 @@ impl Store {
         lock(&self.conn)
     }
 
-    /// The connection for `unread`. It cannot write.
+    /// The connection for `unread` and `card_pictures`. It cannot write.
     fn counts(&self) -> MutexGuard<'_, Connection> {
         lock(&self.counts)
     }

@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use feedstone_core::{
     images::Image,
-    pictures::{FileKey, file_key, file_name},
+    pictures::{FileKey, file_key},
 };
 use tauri::{
     Builder, Runtime,
@@ -82,7 +82,7 @@ fn requested(window: &str, request: &Request<Vec<u8>>) -> Option<Asked> {
     let path = uri.path().strip_prefix('/')?;
     if let Some(name) = path.strip_prefix("small/") {
         let file = file_key(name)?;
-        let only = format!("feedstone-image://localhost/small/{}", file_name(file));
+        let only = format!("feedstone-image://localhost/small/{name}");
         return (uri.to_string() == only).then_some(Asked::Small(file));
     }
     let mut parts = path.split('/');
@@ -109,6 +109,7 @@ mod tests {
         blocks::{Block, BlockKind},
         extract::metadata::Metadata,
         fetch::Fetcher,
+        pictures::file_name,
         store::{NewItem, Saved, Store},
     };
     use jiff::{SignedDuration, Timestamp};

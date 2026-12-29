@@ -408,10 +408,15 @@ impl Backend {
         // On its own, so that a panic does not leave it loading for good.
         let loaded = spawn(async move { this.fetch_page(id).await }).await;
         match loaded.unwrap_or(Err(PageError::Error(ErrorCode::Unknown))) {
-            Ok(()) => lock(&self.pages).remove(&id),
-            Err(error) => lock(&self.pages).insert(id, Some(error)),
-        };
-        self.brought();
+            Ok(()) => {
+                lock(&self.pages).remove(&id);
+                self.brought();
+            }
+            Err(error) => {
+                lock(&self.pages).insert(id, Some(error));
+                self.wrote();
+            }
+        }
     }
 
     async fn fetch_page(&self, id: Uuid) -> Result<(), PageError> {

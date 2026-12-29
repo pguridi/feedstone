@@ -23,7 +23,7 @@ use std::{
 };
 
 use common::{
-    Answers, Folder, Killed, Running, Setup, call, item, new_server, options, rss, until,
+    Answers, Folder, Killed, Running, Setup, call, item, new_server, options, rss, save, until,
 };
 use feedstone_core::{
     extract::metadata::Origin,
@@ -85,15 +85,7 @@ fn app_on(folder: &Folder, web: &Web) -> Options {
 
 /// An app that only does what commands ask for. It refreshes nothing by itself.
 fn without_refreshes(web: &Web) -> Setup {
-    let start: fn() -> std::io::Result<()> = || Ok(());
-    Setup::with(Folder::new(), web.fetcher(), new_server(), start)
-}
-
-fn switch_pictures(app: &Running, on: bool) {
-    let mut settings = app.call("settings", json!({})).unwrap();
-    settings["list_pictures"] = json!(on);
-    let args = json!({ "settings": settings });
-    app.call("save_settings", args).unwrap();
+    Setup::with(Folder::new(), web.fetcher(), new_server(), || Ok(()))
 }
 
 /// The files that feeds or cards name.
@@ -110,6 +102,12 @@ fn icons(window: &WebviewWindow<MockRuntime>) -> Vec<String> {
 fn thumbnails(window: &WebviewWindow<MockRuntime>) -> Vec<String> {
     let home = call(window, "home", json!({ "cursor": null })).unwrap();
     files(&home["rest"], "thumbnail")
+}
+
+fn wait_for_thumbnails(window: &WebviewWindow<MockRuntime>, count: usize) {
+    until("the thumbnails are there", || {
+        thumbnails(window).len() == count
+    });
 }
 
 fn wait_for_icons(window: &WebviewWindow<MockRuntime>, count: usize) {
@@ -135,9 +133,7 @@ fn an_old_library_gets_its_icons_without_a_click_or_a_refresh() {
     for icon in &icons {
         assert!(folder.0.join("pictures").join(icon).exists());
     }
-    until("the thumbnails are there", || {
-        thumbnails(&app.window).len() == 100
-    });
+    wait_for_thumbnails(&app.window, 100);
     println!("100 thumbnails after {:?}", start.elapsed());
     until("the UI hears of them", || told.load(Ordering::SeqCst) > 0);
     let most = 2 + start.elapsed().as_secs() as usize / 10;
@@ -160,9 +156,7 @@ fn icons_come_while_the_window_is_closed() {
     assert!(!is_shown(&app.app));
     web.hold(None);
     wait_for_icons(&app.window, 5);
-    until("the thumbnails are there", || {
-        thumbnails(&app.window).len() == 5
-    });
+    wait_for_thumbnails(&app.window, 5);
     assert_eq!(told.load(Ordering::SeqCst), 0, "nobody sees them");
     show(&app.app).unwrap();
     assert!(told.load(Ordering::SeqCst) > 0);
@@ -176,9 +170,7 @@ fn a_new_feed_gets_its_icon_and_pictures() {
     let link = json!({ "link": format!("http://{host}/feed") });
     app.call("add_feed", link).unwrap();
     wait_for_icons(&app.window, 1);
-    until("the thumbnail is there", || {
-        thumbnails(&app.window).len() == 1
-    });
+    wait_for_thumbnails(&app.window, 1);
 }
 
 #[test]
@@ -200,9 +192,7 @@ fn an_imported_list_gets_its_icons() {
     let report = app.call("import_feeds", json!({})).unwrap();
     assert_eq!(report["added"], 30);
     wait_for_icons(&app.window, 30);
-    until("the thumbnails are there", || {
-        thumbnails(&app.window).len() == 30
-    });
+    wait_for_thumbnails(&app.window, 30);
 }
 
 #[test]
@@ -283,14 +273,12 @@ fn the_switch_holds_for_thumbnails_and_not_for_icons() {
     wait_for_icons(&app.window, 6);
     assert_eq!(web.hits("/photo.png"), 0);
 
-    switch_pictures(&app, true);
-    until("the thumbnails are there", || {
-        thumbnails(&app.window).len() == 6
-    });
-    switch_pictures(&app, false);
+    save(&app.window, json!({ "list_pictures": true }));
+    wait_for_thumbnails(&app.window, 6);
+    save(&app.window, json!({ "list_pictures": false }));
     assert_eq!(thumbnails(&app.window).len(), 0);
     assert_eq!(icons(&app.window).len(), 6);
-    switch_pictures(&app, true);
+    save(&app.window, json!({ "list_pictures": true }));
     assert_eq!(thumbnails(&app.window).len(), 6, "at once");
     assert_eq!(web.hits("/photo.png"), 6);
 }
@@ -321,9 +309,7 @@ fn an_article_gets_the_picture_of_its_page_when_it_is_opened() {
     assert_eq!(web.hits("/story"), 0);
     let open = json!({ "id": id, "asked": true });
     app.call("open_article", open).unwrap();
-    until("the thumbnail is there", || {
-        thumbnails(&app.window).len() == 1
-    });
+    wait_for_thumbnails(&app.window, 1);
     assert_eq!(web.hits("/story"), 1, "the page was there already");
 }
 
@@ -335,9 +321,7 @@ fn a_file_that_is_gone_comes_back_after_the_next_start() {
     library(&folder, &web, 0..2);
     let app = Running::start(app_on(&folder, &web));
     wait_for_icons(&app.window, 2);
-    until("the thumbnails are there", || {
-        thumbnails(&app.window).len() == 2
-    });
+    wait_for_thumbnails(&app.window, 2);
     let file = folder.0.join("pictures").join(&icons(&app.window)[0]);
     let stray = folder.0.join("pictures").join("0".repeat(64));
     fs::write(&stray, "old").unwrap();
@@ -417,12 +401,7 @@ fn the_switch_tells_of_pictures_and_a_hidden_window_hears_it_once() {
     let setup = Setup::new();
     let told = told(setup.app.handle());
     let told = || told.load(Ordering::SeqCst);
-    let switch = |on: bool| {
-        let mut settings = setup.call("settings", json!({})).unwrap();
-        settings["list_pictures"] = json!(on);
-        let args = json!({ "settings": settings });
-        setup.call("save_settings", args).unwrap();
-    };
+    let switch = |on: bool| save(&setup.window, json!({ "list_pictures": on }));
     switch(true);
     assert_eq!(told(), 0, "it was on");
     switch(false);

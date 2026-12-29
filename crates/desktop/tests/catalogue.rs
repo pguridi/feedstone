@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{Setup, item, rss, wait};
+use common::{Setup, item, rss, save, wait};
 use feedstone_core::{catalogue, store::FetchState};
 use jiff::SignedDuration;
 use serde_json::{Value, json};
@@ -40,16 +40,6 @@ fn stop(setup: &Setup, id: &str) {
     };
     let id = id.parse().unwrap();
     setup.store().set_fetch_state(id, &state).unwrap();
-}
-
-fn save(setup: &Setup, changes: Value) {
-    let mut settings = setup.call("settings", json!({})).unwrap();
-    for (name, value) in changes.as_object().unwrap() {
-        settings[name] = value.clone();
-    }
-    setup
-        .call("save_settings", json!({ "settings": settings }))
-        .unwrap();
 }
 
 #[test]
@@ -215,7 +205,7 @@ fn suggestions_name_the_followed_feeds_and_keep_to_the_languages() {
         (json!({ "reading": [], "language": "es" }), "es"),
         (json!({ "reading": ["en"], "language": "es" }), "en"),
     ] {
-        save(&setup, changes);
+        save(&setup.window, changes);
         let answer = catalogue_of(&setup);
         // With one feed followed, some languages have only two that fit, with its own main topic.
         assert!(suggestions(&answer).len() >= 2, "{language}");
@@ -232,7 +222,7 @@ fn suggestions_name_the_followed_feeds_and_keep_to_the_languages() {
 #[test]
 fn a_private_feed_with_a_token_never_reaches_the_answer() {
     let setup = Setup::offline();
-    save(&setup, json!({ "reading": ["en"] }));
+    save(&setup.window, json!({ "reading": ["en"] }));
     let link = "https://me:PASSWORD@lwn.net/headlines/mine?token=SECRET#HASH";
     let mine = store_feed(&setup, link);
     let answer = catalogue_of(&setup);
@@ -248,7 +238,7 @@ fn a_private_feed_with_a_token_never_reaches_the_answer() {
 #[test]
 fn a_hidden_feed_is_not_suggested() {
     let setup = Setup::offline();
-    save(&setup, json!({ "reading": ["en"] }));
+    save(&setup.window, json!({ "reading": ["en"] }));
     store_feed(&setup, "https://lwn.net/headlines/rss");
     let first = suggestions(&catalogue_of(&setup))[0]["id"].clone();
     let of = |feed: &&catalogue::CatalogueFeed| first == *feed.id;

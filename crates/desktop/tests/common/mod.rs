@@ -314,10 +314,20 @@ pub fn wait<T>(future: impl Future<Output = T>) -> T {
 }
 
 /// Waits for something that happens in the background.
+/// Changes these settings, through the commands.
+pub fn save(window: &WebviewWindow<MockRuntime>, changes: Value) {
+    let mut settings = call(window, "settings", json!({})).unwrap();
+    for (name, value) in changes.as_object().unwrap() {
+        settings[name] = value.clone();
+    }
+    let args = json!({ "settings": settings });
+    call(window, "save_settings", args).unwrap();
+}
+
 pub fn until(what: &str, mut done: impl FnMut() -> bool) {
     let start = Instant::now();
     while !done() {
-        assert!(start.elapsed() < Duration::from_secs(20), "never: {what}");
+        assert!(start.elapsed() < LONG, "never: {what}");
         thread::sleep(Duration::from_millis(20));
     }
 }
@@ -412,7 +422,7 @@ fn request_from(url: &str, command: &str, args: Value) -> InvokeRequest {
 /// Far more than anything here needs.
 pub const LONG: Duration = Duration::from_secs(20);
 
-pub fn build(options: Options) -> App<MockRuntime> {
+fn build(options: Options) -> App<MockRuntime> {
     feedstone_desktop::build_as(mock_builder(), options, context_without_icon()).unwrap()
 }
 
@@ -478,10 +488,7 @@ impl Running {
 
     /// What a script in the UI can do too.
     pub fn turn_off_keep_running(&self) {
-        let mut settings = self.call("settings", json!({})).unwrap();
-        settings["keep_running"] = json!(false);
-        let args = json!({ "settings": settings });
-        self.call("save_settings", args).unwrap();
+        save(&self.window, json!({ "keep_running": false }));
     }
 
     pub fn call(&self, command: &str, args: Value) -> Result<Value, Value> {
