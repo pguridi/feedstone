@@ -1,7 +1,10 @@
 //! The catalogue, through the commands. Its feeds are real, so nothing here may reach a network.
 
 use crate::common::{Setup, item, rss, save, wait};
-use feedstone_core::{catalogue, store::FetchState};
+use feedstone_core::{
+    catalogue::{self, icons},
+    store::FetchState,
+};
 use jiff::SignedDuration;
 use serde_json::{Value, json};
 
@@ -66,10 +69,20 @@ fn it_has_every_topic_and_feed_without_an_address() {
             "text": "whole",
             "firstRun": true,
             "followed": null,
+            "icon": icons::name_for("lwn").unwrap(),
         })
     );
     assert_eq!(answer["topics"][1]["parent"], "news");
-    assert!(!answer.to_string().contains("://"));
+    let answer_text = answer.to_string();
+    assert!(!answer_text.contains("://"));
+    // The names of the icons are a small part of it.
+    let icons = answer["feeds"].as_array().unwrap().iter();
+    let icons: usize = icons.map(|feed| feed["icon"].to_string().len() + 8).sum();
+    assert!(
+        icons * 20 < answer_text.len(),
+        "{icons} of {}",
+        answer_text.len()
+    );
     // Nothing is followed yet.
     assert!(suggestions(&answer).is_empty());
 }
@@ -281,4 +294,29 @@ fn a_look_asks_only_a_feed_of_the_catalogue_and_stores_nothing() {
     assert_eq!(answer, Err(json!("timeout")));
     assert_eq!(setup.call("feeds", json!({})), Ok(json!([])));
     assert_eq!(setup.changes(), 0);
+}
+
+/// The one that was loaded for it comes from `feeds`, and this one stands in for it when there is none.
+#[test]
+fn a_followed_feed_has_the_icon_that_ships_until_its_address_gets_another_owner() {
+    let setup = Setup::new();
+    let icon = |id: &str| feed(&catalogue_of(&setup), id).unwrap()["icon"].clone();
+    let shipped = |id: &str| json!(icons::name_for(id).unwrap());
+    store_feed(&setup, "https://lwn.net/headlines/rss");
+    let xataka = &catalogue::feeds().iter().find(|feed| feed.id == "xataka");
+    store_feed(&setup, xataka.unwrap().url.as_str());
+    assert_eq!(
+        (icon("lwn"), icon("xataka")),
+        (shipped("lwn"), shipped("xataka"))
+    );
+    // It stopped, and the user adds it again.
+    let lwn = store_feed(&setup, "https://lwn.net/headlines/rss");
+    stop(&setup, &lwn);
+    assert_eq!(store_feed(&setup, "https://lwn.net/headlines/rss"), lwn);
+    assert_eq!(
+        (icon("lwn"), icon("xataka")),
+        (Value::Null, shipped("xataka"))
+    );
+    let catalogue = catalogue_of(&setup);
+    assert_eq!(feed(&catalogue, "lwn").unwrap()["followed"], json!(lwn));
 }

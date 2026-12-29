@@ -4,6 +4,9 @@ const digits = { icon: "a", picture: "b" };
 /** The name of a small copy, as Rust gives it. The samples have no files: `drawSample` draws them. */
 export const sampleFile = (kind: keyof typeof digits, number: number) => number.toString(16).padStart(64, digits[kind]);
 
+/** The name of an icon that ships with the app, which is short. */
+export const sampleShipped = (number: number) => number.toString(16).padStart(8, digits.icon);
+
 const svg = (width: number, height: number, view: string, drawing: string) =>
   `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${view}">${drawing}</svg>`)}`;
 

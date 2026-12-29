@@ -12,6 +12,7 @@ pub mod media;
 pub mod opml;
 pub mod pictures;
 pub mod pipeline;
+mod rank;
 pub mod search;
 pub mod secrets;
 pub mod settings;

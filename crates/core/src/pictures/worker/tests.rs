@@ -1841,6 +1841,24 @@ async fn offline_only_a_few_are_tried() {
     assert!((3..=2 * (AT_ONCE + PROBES)).contains(&lost), "{lost}");
 }
 
+/// The tool that loads the icons of the catalogue relies on it: it calls again while somebody was not asked.
+#[tokio::test]
+async fn the_next_run_asks_the_others_before_those_that_were_silent() {
+    let app = App::new().await;
+    // The first ones are asked, and then a few from the end.
+    app.follow_dead("first", 6);
+    let feed = app.follow("news.example");
+    app.follow_dead("last", 6);
+    app.web.put("news.example/favicon.ico", logo(1));
+    app.work().await;
+    let left = app.store.icons_left(app.now()).unwrap();
+    assert!(left.unasked.contains(&feed), "the run ended early");
+    app.work().await;
+    assert!(app.icon(feed).is_some());
+    let left = app.store.icons_left(app.now()).unwrap();
+    assert!(left.unasked.is_empty());
+}
+
 /// The network went a moment ago, and the runs follow each other quickly.
 #[tokio::test]
 async fn a_doubt_needs_an_answer_of_somebody_since_then() {

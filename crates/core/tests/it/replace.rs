@@ -1,10 +1,14 @@
 //! A feed that takes the place of one that stopped, and Undo.
 
+use std::collections::HashMap;
 use std::thread;
 
 use crate::common::{TestStore, days_ago, is_not_found, item, url};
 use feedstone_core::settings::Interval;
-use feedstone_core::store::{FeedError, FeedInfo, NewFeed, Node, Outline, Replaced, StoreError};
+use feedstone_core::store::{
+    FeedError, FeedInfo, FeedTopic, NewFeed, Node, Outline, Replaced, StoreError,
+};
+use jiff::civil::{Date, date};
 use url::Url;
 use uuid::Uuid;
 
@@ -12,12 +16,26 @@ fn new_link() -> Url {
     url("https://new.example/feed")
 }
 
+/// The topic by hand of each feed, and when it was chosen.
+type Stored = HashMap<Uuid, (Option<String>, Option<String>)>;
+
 /// What the user sees of their feeds.
 type Seen = (Vec<FeedInfo>, Vec<Node>);
 
 impl TestStore {
     fn seen(&self) -> Seen {
         (self.store.feed_infos().unwrap(), self.store.tree().unwrap())
+    }
+
+    fn topics_as_stored(&self) -> Stored {
+        let sql = self.sql();
+        let mut rows = sql
+            .prepare("SELECT feed_id, topic, topic_at FROM subscription")
+            .unwrap();
+        let rows = rows.query_map([], |row| {
+            Ok((Uuid::from_bytes(row.get(0)?), (row.get(1)?, row.get(2)?)))
+        });
+        rows.unwrap().map(Result::unwrap).collect()
     }
 
     /// A stopped feed in two folders between others, with a choice of each kind.
@@ -624,6 +642,285 @@ fn an_undo_of_one_of_several_that_fails_can_be_repeated() {
     t.store.undo_one_of(&mut done, 0).unwrap();
     t.store.undo_one_of(&mut done, 0).unwrap();
     assert_eq!(t.seen(), before);
+}
+
+// A topic by hand
+
+#[test]
+fn a_topic_by_hand_goes_to_the_replacement_and_back() {
+    for topic in [FeedTopic::Chosen("space"), FeedTopic::None] {
+        for before in [
+            None,
+            Some(FeedTopic::Chosen("rust")),
+            Some(FeedTopic::Automatic),
+        ] {
+            let of = format!("{topic:?} {before:?}");
+            let t = TestStore::new();
+            let dead = t.dead();
+            t.store.set_feed_topic(dead, topic).unwrap();
+            // The new one had a topic of its own when it was removed.
+            if let Some(before) = before {
+                let new = t.new_feed("new");
+                t.store.set_feed_topic(new, before).unwrap();
+                t.store.remove_feed(new).unwrap();
+            }
+            let (seen, stored) = (t.seen(), t.topics_as_stored());
+            let replaced = t.replace(dead).unwrap();
+            assert_eq!(t.info(replaced.new).topic_choice, topic, "{of}");
+            let at = |rows: &Stored, feed: Uuid| rows[&feed].1.clone().unwrap();
+            assert!(
+                at(&t.topics_as_stored(), replaced.new) > at(&stored, dead),
+                "{of}"
+            );
+            t.store.undo_replacement(&replaced).unwrap();
+            assert_eq!(t.seen(), seen, "{of}");
+            let mut after = t.topics_as_stored();
+            if before.is_none() {
+                after.remove(&replaced.new);
+            }
+            assert_eq!(after, stored, "{of}");
+        }
+    }
+}
+
+/// The user follows it already, so it keeps its choices.
+#[test]
+fn a_followed_feed_keeps_its_own_topic() {
+    let t = TestStore::new();
+    let dead = t.dead();
+    let new = t.new_feed("new");
+    for (feed, topic) in [(dead, "space"), (new, "rust")] {
+        t.choose_topic(feed, topic);
+    }
+    let stored = t.topics_as_stored();
+    assert_eq!(t.replace(dead).unwrap().new, new);
+    assert_eq!(t.info(new).topics, ["rust"]);
+    assert_eq!(t.topics_as_stored(), stored);
+}
+
+#[test]
+fn a_replacement_gets_no_topic_that_ended_with_the_owner() {
+    let t = TestStore::new();
+    let dead = t.dead();
+    t.choose_topic(dead, "space");
+    t.get_new_owner(dead);
+    t.stop(dead, days_ago(1));
+    let new = t.replace(dead).unwrap().new;
+    assert!(t.info(new).topics.is_empty());
+    assert_eq!(t.topics_as_stored()[&new], (None, None));
+}
+
+/// Its address may have another owner, but the user chose the topic for what they follow now.
+#[test]
+fn a_replacement_that_had_stopped_gets_the_topic_too() {
+    let t = TestStore::new();
+    let (dead, new) = t.two_stopped(false);
+    t.choose_topic(dead, "space");
+    assert_eq!(t.replace(dead).unwrap().new, new);
+    assert!(t.owner(new).is_some());
+    assert_eq!(t.info(new).topics, ["space"]);
+}
+
+// Turns
+
+const FIRST: Date = date(2026, 12, 27);
+const SECOND: Date = date(2026, 12, 28);
+/// How many random sets of replacements are tried.
+const SETS: u64 = 40;
+
+impl TestStore {
+    /// A feed that stopped, with three picks.
+    fn picked(&self) -> Uuid {
+        self.store.set_topics(&["space"]).unwrap();
+        let old = self.new_feed("old");
+        self.choose_topic(old, "space");
+        self.posts(old, 1, 0..3);
+        self.open_home(FIRST);
+        self.stop(old, days_ago(1));
+        old
+    }
+}
+
+/// Whether the user follows the new one already, or not.
+#[test]
+fn turns_go_on_with_the_replacement_and_back() {
+    for is_there in [false, true] {
+        let t = TestStore::new();
+        t.store.set_topics(&["space"]).unwrap();
+        let dead = t.dead();
+        t.store.set_feed_important(dead, false).unwrap();
+        t.choose_topic(dead, "space");
+        if is_there {
+            let new = t.new_feed("new");
+            t.choose_topic(new, "space");
+        }
+        t.pick_once(dead, FIRST);
+        let picks = t.picks_of(FIRST);
+        let replaced = t.replace(dead).unwrap();
+        let after = t.copy();
+        let never = after.follow_known("nasa");
+        let place = after.last_place(SECOND, [never, replaced.new]);
+        assert_eq!(place, never, "{is_there}");
+        // Also twice.
+        for _ in 0..2 {
+            t.store.undo_replacement(&replaced).unwrap();
+            assert_eq!(t.picks_of(FIRST), picks, "{is_there}");
+        }
+    }
+}
+
+/// One feed takes the place of another, and then a third one its place. Or one takes the place of two.
+#[test]
+fn turns_find_their_way_back_in_any_order() {
+    for is_chain in [true, false] {
+        for first in [0, 1] {
+            let t = TestStore::new();
+            t.store.set_topics(&["space"]).unwrap();
+            let feeds = [t.new_feed("one"), t.new_feed("two")];
+            for feed in feeds {
+                t.choose_topic(feed, "space");
+                t.pick_once(feed, FIRST);
+            }
+            let picks = t.picks_of(FIRST);
+            let replace = |old: Uuid, link: &str| {
+                t.stop(old, days_ago(1));
+                t.store.replace_feed(old, &url(link), "New", None).unwrap()
+            };
+            let (own, new) = ("https://two.example/feed", "https://new.example/feed");
+            let one = replace(feeds[0], if is_chain { own } else { new });
+            let mut done = vec![one, replace(feeds[1], new)];
+            let turns = t.picks_of(FIRST);
+            assert!(turns.values().all(|(feed, _)| *feed == Some(done[1].new)));
+            t.store.undo_one_of(&mut done, first).unwrap();
+            t.store.undo_one_of(&mut done, 0).unwrap();
+            assert_eq!(t.picks_of(FIRST), picks, "{is_chain} {first}");
+        }
+    }
+}
+
+#[test]
+fn a_damaged_pick_stops_no_replacement() {
+    let t = TestStore::new();
+    let old = t.picked();
+    t.damage_a_pick();
+    let replaced = t.replace(old).unwrap();
+    let of = |feed: Uuid| {
+        let picks = t.picks_of(FIRST).into_values();
+        picks.filter(|(turn, _)| *turn == Some(feed)).count()
+    };
+    assert_eq!(of(replaced.new), 3);
+    t.store.undo_replacement(&replaced).unwrap();
+    assert!(of(old) >= 2);
+}
+
+/// The refresh picked the story again since then, for a newspaper that has it too.
+#[test]
+fn undo_leaves_a_pick_that_another_feed_got() {
+    let t = TestStore::new();
+    t.store.set_topics(&["space"]).unwrap();
+    let [list, news] = ["list", "news"].map(|name| t.new_feed(name));
+    t.choose_topic(list, "space");
+    t.choose_topic(news, "rust");
+    let story = t.tells(list, "list.example");
+    t.tells(news, "news.example");
+    t.open_home(FIRST);
+    assert_eq!(t.picks_of(FIRST)[&story].0, Some(list));
+    t.stop(list, days_ago(1));
+    let replaced = t.replace(list).unwrap();
+    assert_eq!(t.picks_of(FIRST)[&story].0, Some(replaced.new));
+    t.store.set_topics(&["rust"]).unwrap();
+    t.store.close_day(FIRST).unwrap();
+    let picks = t.picks_of(FIRST);
+    assert_eq!(picks[&story].0, Some(news));
+    t.store.undo_replacement(&replaced).unwrap();
+    assert_eq!(t.picks_of(FIRST), picks);
+}
+
+/// The user follows the old one again. Then a new day copies its picks, and a copy has another ID.
+#[test]
+fn undo_gives_back_the_turns_of_later_days_too() {
+    let t = TestStore::new();
+    let old = t.picked();
+    let replaced = t.replace(old).unwrap();
+    t.store.restore_feed(old).unwrap();
+    t.open_home(SECOND);
+    t.store.undo_replacement(&replaced).unwrap();
+    for day in [FIRST, SECOND] {
+        let picks = t.picks_of(day);
+        assert_eq!(picks.len(), 3);
+        assert!(picks.values().all(|(feed, _)| *feed == Some(old)), "{day}");
+    }
+}
+
+/// Chains, circles and several for one place, with new days in between. Each pick is of its own feed again.
+#[test]
+fn random_replacements_give_all_turns_back_in_any_order() {
+    for seed in 1..=SETS {
+        let mut state = seed * 0x9e37_79b9;
+        let mut random = |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as usize % below
+        };
+        let t = TestStore::new();
+        t.store.set_topics(&["space"]).unwrap();
+        let names = ["a", "b", "c", "d"];
+        let owners: HashMap<_, _> = names
+            .iter()
+            .flat_map(|name| {
+                let feed = t.new_feed(name);
+                t.choose_topic(feed, "space");
+                t.posts(feed, 1, 0..2).into_iter().map(move |id| (id, feed))
+            })
+            .collect();
+        let mut day = FIRST;
+        t.open_home(day);
+        let mut done = vec![];
+        for _ in 0..2 + random(4) {
+            let feeds = t.store.feeds().unwrap();
+            let old = &feeds[random(feeds.len())];
+            let link = url(&format!("https://{}.example/feed", names[random(4)]));
+            if old.url == link {
+                continue;
+            }
+            t.stop(old.id, days_ago(1));
+            done.push(t.store.replace_feed(old.id, &link, "New", None).unwrap());
+            if random(2) == 0 {
+                day = day.tomorrow().unwrap();
+                t.open_home(day);
+            }
+        }
+        while !done.is_empty() {
+            let at = random(done.len());
+            t.store.undo_one_of(&mut done, at).unwrap();
+        }
+        while day >= FIRST {
+            for (id, (feed, _)) in t.picks_of(day) {
+                assert_eq!(feed, Some(owners[&id]), "set {seed}, {day}");
+            }
+            day = day.yesterday().unwrap();
+        }
+    }
+}
+
+/// The clock was ahead when it was given, and the address got another owner while the feed was away.
+#[test]
+fn undo_does_not_bring_back_a_topic_that_ended_with_the_owner() {
+    let t = TestStore::new();
+    let dead = t.dead();
+    let new = t.new_feed("new");
+    t.set_owner(new, "2031-01-01T00:00:00.000000000Z");
+    t.choose_topic(new, "rust");
+    assert_eq!(t.info(new).topics, ["rust"]);
+    t.stop(new, days_ago(1));
+    t.store.remove_feed(new).unwrap();
+    let replaced = t.replace(dead).unwrap();
+    t.store.undo_replacement(&replaced).unwrap();
+    // And the Undo of its removal.
+    t.store.restore_feed(new).unwrap();
+    let info = t.info(new);
+    assert!(info.topics.is_empty() && info.lost_topics);
 }
 
 // A followed feed that has stopped

@@ -12,8 +12,12 @@
 //! - `cargo run -p feedstone-core --example catalogue -- probe ADDRESSES OUTPUT`: reads candidates
 //!   from a file with one address on each line, of a feed or a site, and writes what each feed has
 //!   as a line of JSON. For choosing new feeds.
+//! - `cargo run -p feedstone-core --example catalogue -- icons [FOLDER [--missing]]`: loads the icon of each
+//!   feed that ships with the app, or only of those that have none, and writes a page with all of them
+//!   into the folder, to look at. It asks at most two things at a time of each host. Without a folder it
+//!   asks nobody, and only takes out the icons of the feeds in `letters.txt`.
 //!
-//! It asks one thing at a time of each host, and a second time only when there was no answer. Never
+//! Otherwise it asks one thing at a time of each host, and a second time only when there was no answer. Never
 //! run it in CI for a pull request: whether a site answers says nothing about a change.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -24,7 +28,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use feedstone_core::blocks::plain_text;
-use feedstone_core::catalogue::{CatalogueFeed, Rhythm, TextLength, at_address, feeds, leading_to};
+use feedstone_core::catalogue::{CatalogueFeed, Rhythm, TextLength, at_address, feeds, known_at};
 use feedstone_core::extract::choose::{Mode, extract};
 use feedstone_core::fetch::{FetchError, Fetcher, Request, Response};
 use feedstone_core::sources::{ParsedFeed, ParsedItem, Sources, declared, discover};
@@ -33,6 +37,10 @@ use serde::Serialize;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use url::Url;
+
+// Beside this file, Cargo would take it for an example of its own.
+#[path = "catalogue/icons.rs"]
+mod icons;
 
 const CATALOGUE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/starter/catalogue.json");
 const CHECKED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/starter/checked.txt");
@@ -60,7 +68,10 @@ async fn main() -> Result<(), Failure> {
     match words.as_slice() {
         ["check", options @ ..] => check(Options::read(options)?).await,
         ["probe", addresses, output] => probe(addresses, output).await,
-        _ => Err("usage: check [--report FILE] [--history FILE] [--remove-after DAYS], or probe ADDRESSES OUTPUT".into()),
+        ["icons"] => icons::take_out(),
+        ["icons", folder] => icons::load(Path::new(folder), false).await,
+        ["icons", folder, "--missing"] => icons::load(Path::new(folder), true).await,
+        _ => Err("usage: check [--report FILE] [--history FILE] [--remove-after DAYS], probe ADDRESSES OUTPUT, or icons [FOLDER [--missing]]".into()),
     }
 }
 
@@ -371,7 +382,7 @@ async fn named_by(fetcher: &Fetcher, site: Url) -> Result<Vec<Url>, Problem> {
 /// The feed that a site names first, when the catalogue does not have it.
 fn unknown_feed(named: &Named) -> Option<&Url> {
     let first = named.as_ref()?.first()?;
-    let known = at_address(first).or_else(|| leading_to(first));
+    let known = known_at(first);
     known.is_none().then_some(first)
 }
 
