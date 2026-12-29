@@ -12,6 +12,15 @@ fn lwn() -> &'static CatalogueFeed {
     catalogue_feed("lwn")
 }
 
+/// The mark of a feed that is still the one that the user followed.
+pub fn followed(feed: Uuid) -> Option<Mark> {
+    let has_new_owner = false;
+    Some(Mark::Followed {
+        feed,
+        has_new_owner,
+    })
+}
+
 /// After the last check of the catalogue, or before it.
 fn from_check(seconds: i64) -> Timestamp {
     checked() + SignedDuration::from_secs(seconds)
@@ -45,7 +54,7 @@ fn another_spelling_is_still_followed() {
     ] {
         let t = TestStore::new();
         let feed = t.follow_link(link);
-        assert_eq!(t.mark(lwn()), Some(Mark::Followed(feed)), "{link}");
+        assert_eq!(t.mark(lwn()), followed(feed), "{link}");
     }
     for link in [
         "https://lwn.net/headlines/newrss",
@@ -55,7 +64,10 @@ fn another_spelling_is_still_followed() {
     ] {
         let t = TestStore::new();
         t.follow_link(link);
-        assert!(!matches!(t.mark(lwn()), Some(Mark::Followed(_))), "{link}");
+        assert!(
+            !matches!(t.mark(lwn()), Some(Mark::Followed { .. })),
+            "{link}"
+        );
     }
 }
 
@@ -66,7 +78,7 @@ fn a_feed_that_answers_from_another_spelling_is_still_followed() {
     let answered = url("https://lwn.net/headlines/rss/");
     assert_eq!(t.store.settle_address(feed, &answered).unwrap(), feed);
     assert_eq!(t.store.feed(feed).unwrap().unwrap().url, answered);
-    assert_eq!(t.mark(lwn()), Some(Mark::Followed(feed)));
+    assert_eq!(t.mark(lwn()), followed(feed));
 }
 
 /// xataka.com names no feed, so whoever pastes it gets `/index.xml`, which leads to the feed of the
@@ -80,7 +92,7 @@ fn a_feed_followed_through_another_address_of_its_site_is_followed() {
     ] {
         let t = TestStore::new();
         let feed = t.follow_link(link);
-        assert_eq!(t.mark(xataka), Some(Mark::Followed(feed)), "{link}");
+        assert_eq!(t.mark(xataka), followed(feed), "{link}");
         t.store.remove_feed(feed).unwrap();
         assert_eq!(t.mark(xataka), None, "{link}");
     }
@@ -130,7 +142,7 @@ fn an_unfollowed_feed_is_offered_again() {
     t.store.remove_feed(feed).unwrap();
     assert_eq!(t.mark(lwn()), None);
     t.store.restore_feed(feed).unwrap();
-    assert_eq!(t.mark(lwn()), Some(Mark::Followed(feed)));
+    assert_eq!(t.mark(lwn()), followed(feed));
 }
 
 #[test]
@@ -151,7 +163,7 @@ fn a_followed_feed_that_stopped_is_still_followed() {
     let t = TestStore::new();
     let feed = t.follow_link(lwn().url.as_str());
     t.stop(feed, from_check(1));
-    assert_eq!(t.mark(lwn()), Some(Mark::Followed(feed)));
+    assert_eq!(t.mark(lwn()), followed(feed));
 }
 
 /// After a merge or a swap, a removed row can have another spelling of the same address.
@@ -167,7 +179,7 @@ fn a_followed_feed_wins_over_a_removed_one_that_stopped() {
         let ids = links.map(|link| t.follow_link(link));
         t.store.remove_feed(ids[removed]).unwrap();
         t.stop(ids[removed], from_check(1));
-        assert_eq!(t.mark(lwn()), Some(Mark::Followed(ids[kept])));
+        assert_eq!(t.mark(lwn()), followed(ids[kept]));
     }
 }
 
@@ -178,7 +190,7 @@ fn another_feed_of_a_site_stands_for_it() {
     assert_eq!(t.mark(lwn()), Some(Mark::SameSite(section)));
     // Then the site is there already.
     let feed = t.follow_link(lwn().url.as_str());
-    assert_eq!(t.mark(lwn()), Some(Mark::Followed(feed)));
+    assert_eq!(t.mark(lwn()), followed(feed));
     t.store.remove_feed(feed).unwrap();
     t.stop(feed, from_check(1));
     assert_eq!(t.mark(lwn()), Some(Mark::Hidden));
@@ -254,11 +266,11 @@ fn a_damaged_feed_does_not_hide_the_others() {
     t.stop(feed, from_check(1));
     t.change("UPDATE fetch_state SET stopped_at = 'soon'");
     t.change("UPDATE feed SET site = 'nonsense'");
-    assert_eq!(t.mark(lwn()), Some(Mark::Followed(feed)));
+    assert_eq!(t.mark(lwn()), followed(feed));
     t.store.remove_feed(feed).unwrap();
     assert_eq!(t.mark(lwn()), None);
     t.change("UPDATE feed SET url = 'nonsense' WHERE url LIKE '%lwn.net%'");
-    assert_eq!(t.mark(xataka), Some(Mark::Followed(other)));
+    assert_eq!(t.mark(xataka), followed(other));
 }
 
 /// Discover loads again after each change of articles.
@@ -284,4 +296,20 @@ fn a_large_library_is_marked_quickly() {
     assert_eq!(marks.len(), feeds().len());
     // With each feed compared with each of the catalogue it was far more.
     assert!(took < Duration::from_secs(2), "{took:?}");
+}
+
+#[test]
+fn a_followed_feed_with_a_new_owner_is_known() {
+    let t = TestStore::new();
+    let feed = t.follow_link(lwn().url.as_str());
+    assert_eq!(t.mark(lwn()), followed(feed));
+    t.get_new_owner(feed);
+    let has_new_owner = true;
+    assert_eq!(
+        t.mark(lwn()),
+        Some(Mark::Followed {
+            feed,
+            has_new_owner
+        })
+    );
 }

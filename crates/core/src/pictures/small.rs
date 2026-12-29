@@ -50,6 +50,7 @@ const MAX_SCANS: usize = 20;
 
 /// Whether a picture of this width and height is wanted.
 type Fits = fn((u32, u32)) -> bool;
+const FITS_ICON: Fits = |(width, height)| width.min(height) >= MIN_ICON_SIDE;
 
 /// A small copy: a JPEG or a PNG that we wrote.
 pub(crate) struct Small {
@@ -69,8 +70,13 @@ pub(crate) fn thumbnail(bytes: &[u8]) -> Option<Small> {
 /// A copy of a site's icon, always square, that can be seen on white. `None` when it is not accepted, or shows
 /// nothing. It blocks.
 pub(crate) fn icon(bytes: &[u8]) -> Option<Small> {
-    let fits: Fits = |(width, height)| width.min(height) >= MIN_ICON_SIDE;
-    alone(|| make_icon(decode(bytes, fits)?))
+    alone(|| make_icon(decode(bytes, FITS_ICON)?, ICON))
+}
+
+/// A copy of an icon with at most this many pixels on a side, made in the same way. For what ships with the app.
+/// It blocks.
+pub fn smaller_icon(bytes: &[u8], side: u32) -> Option<Vec<u8>> {
+    alone(|| make_icon(decode(bytes, FITS_ICON)?, side)).map(|small| small.bytes)
 }
 
 /// Does this work while no other picture is read, because one may need hundreds of megabytes. A
@@ -106,11 +112,11 @@ fn make_thumbnail(picture: DynamicImage) -> Option<Small> {
     Some(small(bytes))
 }
 
-fn make_icon(picture: DynamicImage) -> Option<Small> {
+fn make_icon(picture: DynamicImage, most: u32) -> Option<Small> {
     let (width, height) = (picture.width(), picture.height());
     let longer = width.max(height);
-    let side = longer.min(ICON);
-    let picture = if longer > ICON {
+    let side = longer.min(most);
+    let picture = if longer > most {
         // What is transparent also has a color, which must not get into the edges.
         let on_black = Painted {
             picture: picture.view(0, 0, width, height),
@@ -119,7 +125,7 @@ fn make_icon(picture: DynamicImage) -> Option<Small> {
                 Rgba([red, green, blue, alpha])
             },
         };
-        let shorten = |length: u32| (length * ICON / longer).max(1);
+        let shorten = |length: u32| (length * most / longer).max(1);
         let mut picture = imageops::resize(&on_black, shorten(width), shorten(height), Triangle);
         for Rgba([colors @ .., alpha]) in picture.pixels_mut() {
             let full = |color: u8| (u32::from(color) * 255 / u32::from(*alpha).max(1)).min(255);

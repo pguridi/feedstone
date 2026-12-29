@@ -1,11 +1,13 @@
 //! The form of the catalogue and of its topics. Whether the feeds answer is checked with
 //! `examples/catalogue.rs`, and never here.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use feedstone_core::catalogue::icons::{self, name_of};
 use feedstone_core::catalogue::{
     CatalogueFeed, FEEDS, Rhythm, TOPICS, Texts, Topic, at_address, checked, feeds, of_site, topics,
 };
+use feedstone_core::pictures::smaller_icon;
 use feedstone_core::settings::ReadingLanguage;
 use feedstone_core::sources::{Resolution, Sources, looks_private};
 use feedstone_core::store::normalize_link;
@@ -18,6 +20,7 @@ const LANGUAGES: [ReadingLanguage; 3] = [
     ReadingLanguage::Pt,
 ];
 const MAX_BYTES: usize = 400_000;
+const MAX_ICON_BYTES: usize = 3_000_000;
 /// Of ISO 3166-1.
 const COUNTRIES: &str = "AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL \
 BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM \
@@ -406,4 +409,56 @@ fn the_feeds_of_the_first_lists_keep_their_addresses() {
         let new = of_site(&link).iter().find(|feed| !is_known(&feed.id));
         assert!(new.is_none(), "{id} seems to be {new:?} now");
     }
+}
+
+/// The feeds that show a letter whatever their site has, each with the reason.
+const LETTERS: &str = include_str!("../../src/starter/letters.txt");
+/// How many feeds show only their letter. One that is added without an icon counts here too.
+const WITHOUT_ICON: usize = 36;
+
+#[test]
+fn each_icon_belongs_to_a_feed_and_the_others_show_a_letter() {
+    let ids: HashSet<_> = feeds().iter().map(|feed| &*feed.id).collect();
+    for line in icons::LIST.lines() {
+        let feed = line.split(' ').next().unwrap();
+        assert!(ids.contains(feed), "{feed} is no feed of the catalogue");
+        assert!(icons::name_for(feed).is_some(), "{feed}");
+    }
+    let without = feeds()
+        .iter()
+        .filter(|feed| icons::name_for(&feed.id).is_none());
+    let without: BTreeSet<_> = without.map(|feed| &*feed.id).collect();
+    assert_eq!(without.len(), WITHOUT_ICON, "{without:?}");
+    for line in LETTERS.lines() {
+        let (feed, reason) = line.split_once(' ').expect("each has a reason");
+        assert!(ids.contains(feed), "{feed} is no feed of the catalogue");
+        assert!(without.contains(feed), "{feed} has an icon: {reason}");
+    }
+}
+
+/// Making each one again must give the same: then it has the type, size and form that the app gives an icon, it
+/// shows something, and nothing else is hidden in it.
+#[test]
+fn each_icon_is_a_clean_picture_from_the_app() {
+    assert!(icons::PICTURES.len() <= MAX_ICON_BYTES);
+    let names: BTreeSet<_> = feeds()
+        .iter()
+        .filter_map(|feed| icons::name_for(&feed.id))
+        .collect();
+    let mut bytes = 0;
+    for name in names {
+        let icon = icons::named(name).unwrap();
+        assert_eq!(name_of(icon), name);
+        let picture = image::load_from_memory_with_format(icon, image::ImageFormat::Png).unwrap();
+        let (width, height) = (picture.width(), picture.height());
+        assert_eq!(width, height, "{name}");
+        assert!((16..=icons::SIDE).contains(&width), "{name}: {width}");
+        assert!(
+            smaller_icon(icon, icons::SIDE).as_deref() == Some(icon),
+            "{name}"
+        );
+        bytes += icon.len();
+    }
+    // Nothing is there that no feed shows.
+    assert_eq!(bytes, icons::PICTURES.len());
 }
