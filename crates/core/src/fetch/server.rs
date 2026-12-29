@@ -26,6 +26,8 @@ const MAX_DAY: u64 = 200_000_000;
 /// Shorter than the pause between two syncs, so that each asks again where a name leads to, and none
 /// waits for a connection that died in sleep.
 const IDLE: Duration = Duration::from_secs(5);
+/// The most bytes in which a failed login is searched for a refusal, which is one short line.
+const MAX_WORDS: usize = 4_096;
 
 /// The name and password for a sync server. It has no `Debug`, because it is a secret.
 #[derive(Clone)]
@@ -288,13 +290,22 @@ impl ServerFetcher {
             let status = response.status();
             let is_login = request.needs == Needs::Nothing;
             let is_denied = matches!(status.as_u16(), 401 | 403);
-            // `read` skips the body of a failure, but it can say that the login was refused.
+            // `read` skips the body of a failure, but it can say that the login was refused. It gets a
+            // tenth of the time, so that a slow one does not cost the status.
             let words = match is_login && !is_denied && !status.is_success() {
-                true => read_body(&mut response, &limits, false).await,
-                false => Ok(Vec::new()),
+                true => {
+                    let few = Request {
+                        max_bytes: limits.max_bytes.min(MAX_WORDS),
+                        ..limits.clone()
+                    };
+                    let words = read_body(&mut response, &few, false);
+                    let words = timeout(self.timeout / 10, words).await;
+                    words.ok().and_then(Result::ok).unwrap_or_default()
+                }
+                false => Vec::new(),
             };
             let answer = read(self.address.clone(), response, &limits, false).await?;
-            let says_no = refuses(&answer.body) || words.is_ok_and(|words| refuses(&words));
+            let says_no = refuses(&answer.body) || refuses(&words);
             if is_login && (is_denied || says_no) {
                 return Err(ServerError::Refused);
             }
@@ -611,6 +622,37 @@ mod tests {
             let address = address.parse().unwrap();
             let fetcher = ServerFetcher::new(address, is_home, account()).unwrap();
             assert!(!proxies(&fetcher.client));
+        }
+    }
+
+    /// Its words get little time and few bytes, so that the time to wait is not lost.
+    #[tokio::test]
+    async fn a_failed_login_with_an_endless_body_keeps_its_status() {
+        let failed = ServerError::Status {
+            status: 503,
+            retry_after: Some(Duration::from_secs(120)),
+        };
+        // The first sends a little now and then, the second all that is taken.
+        for (pause, sent) in [(20, 1), (0, 10_000)] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let _ = stream.read(&mut [0; 4096]).await;
+                let start = b"HTTP/1.1 503 Busy\r\nretry-after: 120\r\n\r\n";
+                let mut is_open = stream.write_all(start).await.is_ok();
+                while is_open {
+                    tokio::time::sleep(Duration::from_millis(pause)).await;
+                    is_open = stream.write_all(&vec![b'a'; sent]).await.is_ok();
+                }
+            });
+            let fetcher = ServerFetcher {
+                timeout: Duration::from_secs(5),
+                ..ServerFetcher::new(address.parse().unwrap(), true, account()).unwrap()
+            };
+            assert_eq!(fetcher.ask(&ids()).await, Err(failed.clone()), "{sent}");
+            let read = fetcher.state.lock().await.read.load(Ordering::Relaxed);
+            assert!(read < 100_000, "{read}");
         }
     }
 

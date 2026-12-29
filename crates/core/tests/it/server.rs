@@ -560,6 +560,12 @@ async fn a_refusal_in_words_is_not_repeated() {
         let is_status = matches!(answer, Err(ServerError::Status { status: 400, .. }));
         assert!(is_status, "{at}: {answer:?}");
     }
+
+    // An article can hold the line too.
+    let server = a_reader().await;
+    route(&server, FEEDS, text(REFUSAL)).await;
+    let answer = fetcher(&server.uri()).ask(&feeds()).await;
+    assert_eq!(answer.as_deref(), Ok(REFUSAL));
 }
 
 #[tokio::test]

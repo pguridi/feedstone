@@ -114,12 +114,14 @@ For the owner. It answers the fifth point above. On 2026-12-29 steps 1 to 3 were
 2. Make a private folder and in it a certificate for this Mac only. It ends after 2 days and cannot sign others. Use the `openssl` of macOS by its full path:
 
    ```sh
-   mkdir -m 700 ~/feedstone-trial && cd ~/feedstone-trial
+   mkdir -m 700 ~/feedstone-trial && cd ~/feedstone-trial || exit
    /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 2 -keyout key.pem -out cert.pem \
      -subj "/CN=feedstone trial" -addext "subjectAltName=DNS:localhost" \
      -addext "extendedKeyUsage=serverAuth" -addext "basicConstraints=critical,CA:FALSE"
    /usr/bin/openssl x509 -in cert.pem -noout -text | grep CA:
    ```
+
+   If the window closes at the first line, the folder is there from an earlier try: do steps 6 and 7 for that one first, then begin again. Without `|| exit` the key would land in whatever folder the window is in.
 
    The last line must print `CA:FALSE`, and nothing with `CA:TRUE`. Save this beside it as `serve.py`, and leave `/usr/bin/python3 serve.py` running in that folder:
 
@@ -143,4 +145,12 @@ For the owner. It answers the fifth point above. On 2026-12-29 steps 1 to 3 were
    ```
 
    Three things show that it is gone: step 3 says `NOT REACHED` again, `security dump-trust-settings` does not name `feedstone trial`, and `security find-certificate -c "feedstone trial"` finds nothing.
+
+   If `delete-certificate` refuses because two certificates have that name, or `cert.pem` of an earlier try is gone, list them and delete each by its SHA-1 hash, together with its trust (`-t`). Then do the three checks:
+
+   ```sh
+   security find-certificate -a -Z -c "feedstone trial" ~/Library/Keychains/login.keychain-db | grep SHA-1
+   security delete-certificate -t -Z <the hash> ~/Library/Keychains/login.keychain-db
+   ```
+
 7. End the server with Ctrl-C, and delete the folder with the key: `rm -r ~/feedstone-trial`.
