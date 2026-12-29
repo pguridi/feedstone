@@ -154,33 +154,43 @@ fn needs_ground(icon: &RgbaImage) -> Option<bool> {
         let count = icon.pixels().filter(|pixel| is(pixel)).count();
         count * one_in >= icon.pixels().len()
     };
-    if has(100, |pixel| darkest(pixel, 255) < NEARLY_WHITE) {
+    fn is_seen(pixel: &Rgba<u8>) -> bool {
+        darkest(pixel, 255) < NEARLY_WHITE
+    }
+    // Fewer than one in 100 may be a thin line, or only the edge of something. What stands on a white tile of its
+    // own is no edge.
+    let has_own_ground = has(THIN, |pixel| pixel[3] == 255 && is_seen(pixel))
+        && has(2, |pixel| pixel[3] == 255 && !is_seen(pixel));
+    if has(100, is_seen) || has_own_ground {
         return Some(false);
     }
-    // Fewer than that may be a thin line, or only the edge of something. What stands on a white tile of its own
-    // is no edge.
-    let has_line = has(THIN, |pixel| darkest(pixel, 255) < NEARLY_WHITE);
-    let has_own_ground = has(THIN, |pixel| {
-        pixel[3] == 255 && darkest(pixel, 255) < NEARLY_WHITE
-    }) && has(2, |pixel| {
-        pixel[3] == 255 && darkest(pixel, 255) >= NEARLY_WHITE
-    });
-    let shows_on_dark = has(100, |pixel| darkest(pixel, DARK[0]) >= DARK[0] + 40)
-        && has(100, |pixel| darkest(pixel, DARK[0]) < DARK[0] + 40);
-    if shows_on_dark && !has_own_ground {
+    if has(100, is_light_on_dark) && has(100, |pixel| !is_light_on_dark(pixel)) {
         return Some(true);
     }
     let is_pale = has(100, |pixel| darkest(pixel, 255) < PALE);
-    (has_line || is_pale).then_some(false)
+    (has(THIN, is_seen) || is_pale).then_some(false)
+}
+
+/// Whether a stored icon has not one pixel that can be seen, on either ground. It says so of nothing that `icon`
+/// makes, and not of a file that cannot be read.
+pub(crate) fn is_blank(stored: &[u8]) -> bool {
+    let is_blank = alone(|| {
+        let icon = decode(stored, |_| true)?.into_rgba8();
+        let is_seen = icon.pixels().any(|pixel| darkest(pixel, 255) < PALE);
+        let is_light = icon.pixels().any(is_light_on_dark);
+        Some(!is_seen && !(is_light && icon.pixels().any(|pixel| !is_light_on_dark(pixel))))
+    });
+    is_blank.unwrap_or(false)
+}
+
+fn is_light_on_dark(pixel: &Rgba<u8>) -> bool {
+    darkest(pixel, DARK[0]) >= DARK[0] + 40
 }
 
 /// The darkest of the three colors of a pixel on this grey.
 fn darkest(Rgba([colors @ .., alpha]): &Rgba<u8>, ground: u8) -> u8 {
-    colors
-        .map(|color| over(color, *alpha, ground))
-        .into_iter()
-        .min()
-        .unwrap_or(ground)
+    let [red, green, blue] = colors.map(|color| over(color, *alpha, ground));
+    red.min(green).min(blue)
 }
 
 fn small(bytes: Vec<u8>) -> Small {

@@ -421,6 +421,27 @@ fn a_pale_drawing_on_white_is_kept() {
     assert_color(&icon_of(&png(&picture)), (10, 10), pale);
 }
 
+/// Each limit is a share of the picture, and the square copy of a wide one has more pixels.
+#[test]
+fn what_was_accepted_is_never_blank() {
+    let first = |count: u32, color| move |x, y| if y == 0 && x < count { color } else { CLEAR };
+    let black = [0, 0, 0, 255];
+    let white = [255; 4];
+    for (width, height, count, color) in [
+        (64, 16, 3, black),
+        (16, 64, 3, black),
+        (64, 16, 11, [238, 238, 238, 255]),
+        (64, 16, 11, white),
+        (64, 64, 41, white),
+    ] {
+        let made = icon(&png(&draw(width, height, first(count, color)))).unwrap();
+        assert!(!is_blank(&made.bytes), "{width} by {height}, {color:?}");
+    }
+    assert!(is_blank(&png(&draw(64, 64, |_, _| white))));
+    assert!(is_blank(&png(&draw(64, 64, |_, _| CLEAR))));
+    assert!(!is_blank(b"damaged"));
+}
+
 /// Then the next one is tried, or there is a letter.
 #[test]
 fn an_icon_that_shows_nothing_is_refused() {

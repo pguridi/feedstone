@@ -190,7 +190,7 @@ If extraction fails or a page is paywalled, show the excerpt and a link. A page 
 - The picture of an article is the one that its feed names, or else one of the first two in the text of the feed, or else the one that its page names. Only the head of a page is read for that, and only on the site that answered with the feed. A picture that much of a feed shares is a logo and is left out.
 - A picture has at most 1 MB and 12 million pixels. No SVG and no AVIF. All thumbnails together may load 200 MB in 24 hours, and the newest articles come first.
 - An icon is always square. A white drawing on a clear ground gets a dark one, because the tile of an icon is white in both themes. A picture that shows nothing on any ground is refused. **[call]**
-- A feed keeps its icon while its site is down. It loses one that would be refused today, and one that nobody offers any more: when it names no picture, and no page may be asked.
+- A feed keeps its icon while its site is down. It loses one that shows nothing, and one that nobody offers any more: when it names no picture, and no page may be asked.
 
 ## 8. Data
 

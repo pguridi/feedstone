@@ -243,6 +243,17 @@ impl Store {
         Ok(file.flatten())
     }
 
+    /// Takes this icon away from a feed, which is due again then.
+    pub(crate) fn forget_icon(&self, feed: Uuid, file: FileKey) -> Result<(), StoreError> {
+        self.conn()
+            .prepare_cached(
+                "UPDATE feed_icon SET file = NULL, next_at = NULL, failures = 0
+                 WHERE feed_id = ?1 AND file = ?2",
+            )?
+            .execute(params![Id(feed), file])?;
+        Ok(())
+    }
+
     /// Stores what came of a job. A feed keeps its icon when no other was found, or a site that is only down would
     /// cost it. But when the feed names no picture and no page may be asked, nobody has one for it any more.
     /// Nothing changes when the job would be another one by now, or the feed is not followed any more.

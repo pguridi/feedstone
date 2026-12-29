@@ -4,7 +4,7 @@ use std::io::Cursor;
 use std::pin::pin;
 use std::task::{Context, Waker};
 
-use image::{Rgb, RgbImage};
+use image::{Rgb, RgbImage, Rgba, RgbaImage};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -30,7 +30,19 @@ fn hash_of(bytes: &[u8]) -> FileKey {
 /// Another one for each number.
 fn drawing(width: u32, height: u32, number: u32) -> Vec<u8> {
     let [_, red, green, blue] = (number * 7 + 1).to_be_bytes();
-    let picture = RgbImage::from_pixel(width, height, Rgb([red, green, blue]));
+    filled(width, height, [red, green, blue])
+}
+
+fn filled(width: u32, height: u32, color: [u8; 3]) -> Vec<u8> {
+    let [red, green, blue] = color;
+    png(&RgbaImage::from_pixel(
+        width,
+        height,
+        Rgba([red, green, blue, 255]),
+    ))
+}
+
+fn png(picture: &RgbaImage) -> Vec<u8> {
     let mut bytes = vec![];
     let to = &mut Cursor::new(&mut bytes);
     picture.write_to(to, image::ImageFormat::Png).unwrap();
@@ -43,15 +55,6 @@ fn photo(number: u32) -> Reply {
 
 fn logo(number: u32) -> Reply {
     Reply::body(drawing(64, 64, number))
-}
-
-/// All white.
-fn blank() -> Vec<u8> {
-    let picture = RgbImage::from_pixel(64, 64, Rgb([255; 3]));
-    let mut bytes = vec![];
-    let to = &mut Cursor::new(&mut bytes);
-    picture.write_to(to, image::ImageFormat::Png).unwrap();
-    bytes
 }
 
 fn icon_file(number: u32) -> FileKey {
@@ -402,6 +405,15 @@ impl App {
         feed
     }
 
+    /// The home page of `news.example` names two icons, of which the first gives this.
+    fn serve_two_icons(&self, first: Reply) {
+        let links =
+            "<link rel=icon href=/a.png sizes=64x64><link rel=icon href=/b.png sizes=32x32>";
+        self.web.put("news.example/", Reply::page(links));
+        self.web.put("news.example/a.png", first);
+        self.web.put("news.example/b.png", logo(1));
+    }
+
     /// The feed names this picture as its own.
     fn offer(&self, feed: Uuid, picture: &str) {
         let picture = url(&format!("http://{picture}"));
@@ -593,8 +605,7 @@ async fn a_site_that_shows_no_page_still_gives_the_icon_at_the_usual_address() {
 async fn for_an_icon_at_most_five_are_asked() {
     let app = App::new().await;
     let feed = app.follow("news.example");
-    let offered = url("http://cdn.example/feed.png");
-    app.store.set_offered_picture(feed, Some(&offered)).unwrap();
+    app.offer(feed, "cdn.example/feed.png");
     app.web.put("cdn.example/feed.png", logo(2));
     let head = "<link rel=icon href=/a.png><link rel=icon href=/b.png>";
     app.web.put("news.example/", Reply::page(head));
@@ -610,8 +621,7 @@ async fn a_wide_picture_of_a_feed_is_no_icon() {
     for (width, is_icon) in [(80, true), (81, false)] {
         let app = App::new().await;
         let feed = app.follow("news.example");
-        let offered = url("http://news.example/feed.png");
-        app.store.set_offered_picture(feed, Some(&offered)).unwrap();
+        app.offer(feed, "news.example/feed.png");
         let picture = Reply::body(drawing(width, 60, 1));
         app.web.put("news.example/feed.png", picture);
         app.work().await;
@@ -625,8 +635,7 @@ async fn a_service_is_asked_only_for_the_picture_that_the_feed_names() {
     let app = App::new().await;
     let feed = app.follow("ana.substack.com");
     let other = app.follow("bob.substack.com");
-    let offered = url("http://cdn.example/ana.png");
-    app.store.set_offered_picture(feed, Some(&offered)).unwrap();
+    app.offer(feed, "cdn.example/ana.png");
     app.web.put("cdn.example/ana.png", logo(1));
     app.work().await;
     assert_eq!(app.web.asked(), ["cdn.example/ana.png"]);
@@ -1585,10 +1594,7 @@ async fn the_extra_tries_are_first_for_those_who_did_not_fail_before() {
 async fn two_icons(first: Reply) -> (App, Uuid) {
     let app = App::new().await;
     let feed = app.follow("news.example");
-    let links = "<link rel=icon href=/a.png sizes=64x64><link rel=icon href=/b.png sizes=32x32>";
-    app.web.put("news.example/", Reply::page(links));
-    app.web.put("news.example/a.png", first);
-    app.web.put("news.example/b.png", logo(1));
+    app.serve_two_icons(first);
     app.work().await;
     (app, feed)
 }
@@ -1627,10 +1633,7 @@ async fn many_feeds_of_one_site_get_past_its_broken_icon() {
             app.store.add_feed(&feed, "A", Some(&site)).unwrap()
         })
         .collect();
-    let links = "<link rel=icon href=/a.png sizes=64x64><link rel=icon href=/b.png sizes=32x32>";
-    app.web.put("news.example/", Reply::page(links));
-    app.web.put("news.example/a.png", Reply::status(500));
-    app.web.put("news.example/b.png", logo(1));
+    app.serve_two_icons(Reply::status(500));
     app.work().await;
     let with_icon = feeds.iter().filter(|feed| app.icon(**feed).is_some());
     assert_eq!(with_icon.count(), 12);
@@ -1666,7 +1669,7 @@ async fn an_old_icon_that_shows_nothing_goes_when_there_is_no_other() {
     for status in [404, 500] {
         let app = App::new().await;
         let feed = app.follow("news.example");
-        app.had_icon(feed, &blank());
+        app.had_icon(feed, &filled(64, 64, [255; 3]));
         app.web.put("news.example/", Reply::status(status));
         app.wait(DAY * 30);
         app.work().await;
@@ -1675,6 +1678,26 @@ async fn an_old_icon_that_shows_nothing_goes_when_there_is_no_other() {
         assert!(!app.is_due(feed, DAY / 2));
         assert!(app.is_due(feed, DAY));
     }
+}
+
+/// In its square copy the line is an even smaller part.
+#[tokio::test]
+async fn a_wide_icon_with_a_thin_line_stays_while_its_site_is_down() {
+    let app = App::new().await;
+    let feed = app.follow("news.example");
+    let mut wide = RgbaImage::new(64, 16);
+    for x in 0..5 {
+        wide.put_pixel(x, 5, Rgba([0, 0, 0, 255]));
+    }
+    app.web
+        .put("news.example/apple-touch-icon.png", Reply::body(png(&wide)));
+    app.work().await;
+    let icon = app.icon(feed);
+    assert!(icon.is_some());
+    app.web.put("news.example/", Reply::status(500));
+    app.wait(DAY * 30);
+    app.work().await;
+    assert_eq!(app.icon(feed), icon);
 }
 
 /// The feed named the logo of Medium, which does not count any more, and nobody else may be asked.
@@ -2144,8 +2167,7 @@ async fn a_feed_that_names_another_picture_is_another_job() {
     let key = || Job::Icon(app.store.icon_jobs(app.now()).unwrap().remove(0)).key();
     let before = key();
     assert!(before == key());
-    let offered = url("http://news.example/feed.png");
-    app.store.set_offered_picture(feed, Some(&offered)).unwrap();
+    app.offer(feed, "news.example/feed.png");
     assert!(before != key());
 }
 
