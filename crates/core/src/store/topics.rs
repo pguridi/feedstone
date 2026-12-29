@@ -203,6 +203,7 @@ impl Store {
         if !is_followed(&conn, feed)? {
             return Err(StoreError::NotFound);
         }
+        self.choice().get_or_insert_default();
         give_topic(&conn, feed, topic, &Time(Timestamp::now()))
     }
 }

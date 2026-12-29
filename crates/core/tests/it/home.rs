@@ -774,6 +774,46 @@ fn a_topic_that_is_taken_back_leaves_the_day_as_it_was() {
     }
 }
 
+/// It would open the day again after each closing, until the clock gets there.
+#[test]
+fn a_topic_chosen_by_a_clock_that_was_ahead_does_not_open_the_day() {
+    let t = TestStore::new();
+    t.store.set_topics(&["space"]).unwrap();
+    t.change("UPDATE interest SET updated_at = '2031-01-01T00:00:00.000000000Z'");
+    let feed = t.follow_known("esa");
+    t.posts(feed, 1, 0..3);
+    t.open(TODAY);
+    let set = t.close(TODAY);
+    assert_eq!(set.len(), 3);
+    t.posts(feed, 1, 3..6);
+    assert_eq!(t.open(TODAY), set);
+}
+
+#[test]
+fn topics_given_to_feeds_one_by_one_give_the_day_of_all_at_once() {
+    let t = TestStore::new();
+    t.store.set_topics(&["space", "programming"]).unwrap();
+    t.posts(t.important_feed("a"), 1, 0..2);
+    let [first, second] = ["first", "second"].map(|name| {
+        let feed = t.feed(name);
+        t.posts(feed, 1, 0..30);
+        feed
+    });
+    assert_eq!(t.open(TODAY).len(), 2);
+    let days = [false, true].map(|refreshes| {
+        let t = t.copy();
+        t.choose_topic(first, "space");
+        if refreshes {
+            t.store.close_day(TODAY).unwrap();
+            assert_eq!(t.picks_of(TODAY).len(), 2);
+        }
+        t.choose_topic(second, "programming");
+        t.close(TODAY)
+    });
+    assert_eq!(days[0].len(), 10);
+    assert_eq!(days[0], days[1]);
+}
+
 /// Then "Show more" follows the topics.
 #[test]
 fn topics_chosen_on_a_full_day_change_nothing_by_themselves() {

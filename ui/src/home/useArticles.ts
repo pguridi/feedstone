@@ -120,8 +120,8 @@ export function useArticles(view: View, query: string, isBehind: boolean) {
   /** Counts up when the cards on the screen may lack pictures. */
   const [lacking, setLacking] = useState(0);
   const askPictures = useCallback(() => setLacking((count) => count + 1), []);
-  /** Whether Home was last loaded as one that nobody sees. */
-  const wasBehind = useRef(false);
+  /** Whether Home has to be loaded when it is seen again: the last load was for nobody, or did not work. */
+  const isOwed = useRef(false);
   /** The list on the screen, for work that ends after it changed. */
   const visible = useRef(source);
 
@@ -132,7 +132,7 @@ export function useArticles(view: View, query: string, isBehind: boolean) {
 
   /** Replaces a list, starting with the page that `first` gives. Tells whether it was the newest request, and rejects only then. */
   const replace = useCallback(
-    async ({ slot: of, key, page }: Source, first: Promise<Loaded>) => {
+    async ({ slot: of, key, isBehind: isUnseen = false, page }: Source, first: Promise<Loaded>) => {
       const request = ++newest.current[of];
       const toldBefore = told.current;
       // Asked each time, because a page can still arrive meanwhile.
@@ -148,6 +148,7 @@ export function useArticles(view: View, query: string, isBehind: boolean) {
         shown.current[of] = { key, count: countOf(lists), moment: lists.moment ?? null };
         stale.current.delete(of);
         if (of === "search") isSearchLoading.current = false;
+        if (of === "home") isOwed.current = isUnseen;
         patch(of, { ...empty, lists, key });
         if (toldBefore !== told.current) askPictures();
         return true;
@@ -167,7 +168,7 @@ export function useArticles(view: View, query: string, isBehind: boolean) {
   /** Tells whether that is over: otherwise a newer request is on its way. */
   const load = useCallback(async () => {
     const from = visible.current;
-    if (from.slot === "home") wasBehind.current = Boolean(from.isBehind);
+    if (from.slot === "home") isOwed.current = true;
     isSearchLoading.current = from.slot === "search";
     return replace(from, from.page(null)).catch((error: unknown) => {
       const isGone = from.slot === "list" && error === "not_found";
@@ -196,10 +197,10 @@ export function useArticles(view: View, query: string, isBehind: boolean) {
     if (!hasNews.current) void load();
   });
   useEffect(() => {
-    // Home was only covered, or can be seen again. What came meanwhile was loaded as for nobody.
+    // Home was only covered, or can be seen again.
     const isSame = visible.current !== source && visible.current.key === source.key;
     visible.current = source;
-    if (!isSame || (wasBehind.current && !source.isBehind)) begin();
+    if (!isSame || (isOwed.current && !source.isBehind)) begin();
     return api.onArticlesChanged(onNews);
   }, [api, begin, onNews, source]);
   useEffect(() => {

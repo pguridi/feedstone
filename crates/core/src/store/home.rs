@@ -288,15 +288,16 @@ fn forget_early_refresh(tx: &Transaction, now: Timestamp, day: Date) -> rusqlite
 }
 
 /// When the user chose topics after the day was closed, it takes picks into its free places until the next refresh
-/// ends. Nothing is taken back for that. One that is no longer chosen does not count, nor does a day that was closed
-/// in the future, by a clock that was ahead.
+/// ends. Nothing is taken back for that. One that is no longer chosen does not count. Neither does a topic or a
+/// closing from the future, by a clock that was ahead.
 fn reopen_for_new_topics(tx: &Transaction, now: Timestamp, day: Date) -> rusqlite::Result<()> {
     tx.prepare_cached(
         "UPDATE closed_day SET
              is_full = 0, updated_at = ?2, device_id = (SELECT id FROM device)
          WHERE day = ?1 AND deleted_at IS NULL AND is_full AND EXISTS (
              SELECT 1 FROM interest
-             WHERE kind = 'topic' AND deleted_at IS NULL AND updated_at > closed_day.updated_at
+             WHERE kind = 'topic' AND deleted_at IS NULL
+                 AND updated_at > closed_day.updated_at AND updated_at <= ?2
          )",
     )?
     .execute(params![Day(day), Time(now)])?;

@@ -177,6 +177,32 @@ test("behind another screen, Home is asked for as one that nobody sees", async (
   await waitFor(() => expect(home).toHaveBeenLastCalledWith(null, false));
 });
 
+test("after a load that failed on the way back, the next way back loads Home again", async () => {
+  const base = createSampleApi();
+  let fails = false;
+  const home = vi.fn<Api["home"]>(async (cursor, isBehind) => (fails && !isBehind ? Promise.reject("storage") : base.home(cursor, isBehind)));
+  const { api, user } = showMain({ home }, "one_list", base);
+  await screen.findAllByRole("listitem");
+  const settings = () => user.click(screen.getByRole("button", { name: "Settings" }));
+  await settings();
+  await announce(api);
+  fails = true;
+  await user.click(goHome());
+  await waitFor(() => expect(home).toHaveBeenLastCalledWith(null, false));
+  // As after any load that fails, what was there stays.
+  expect(screen.getAllByRole("listitem").length).toBeGreaterThan(0);
+  fails = false;
+  await settings();
+  const before = home.mock.calls.length;
+  await user.click(goHome());
+  await waitFor(() => expect(home).toHaveBeenCalledTimes(before + 1));
+  expect(home).toHaveBeenLastCalledWith(null, false);
+  // It is as it should be now.
+  await settings();
+  await user.click(goHome());
+  expect(home).toHaveBeenCalledTimes(before + 1);
+});
+
 test("a choice loads everything that shows it, also without news from Rust", async () => {
   const base = createSampleApi(undefined, { isSilent: true });
   const topics = vi.fn(base.topics);

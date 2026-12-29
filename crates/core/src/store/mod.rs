@@ -114,13 +114,13 @@ pub struct Store {
     counts: Mutex<Connection>,
     /// After the others, so that it is closed last: only one that can write tidies up the files.
     conn: Mutex<Connection>,
-    /// Since the topics changed, until the user sees Home. Taken after `conn`, where both are needed.
+    /// Since the topics or that of a feed changed, until the user sees Home. Taken after `conn`, where both are needed.
     choice: Mutex<Option<Choice>>,
     skipped_articles: AtomicUsize,
     skipped_feeds: AtomicUsize,
 }
 
-/// The user is choosing topics, one by one.
+/// The user is choosing topics, or giving them to feeds, one by one.
 #[derive(Default)]
 struct Choice {
     /// The day of a refresh that ended meanwhile, if its set waits for that.
