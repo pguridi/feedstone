@@ -213,6 +213,8 @@ export function createSampleApi(
 
   /** What `findReplacement` answered. */
   const offered = new Map<string, Replacement>();
+  /** How to take back each replacement, by its old feed. */
+  const replaced = new Map<string, () => void>();
   function stoppedFeed(id: string) {
     const feed = present().find((one) => one.id === id && one.stopped);
     if (!feed) throw "not_found" satisfies ErrorCode;
@@ -375,17 +377,31 @@ export function createSampleApi(
       const newId = known ? idOf(known) : `replacement:${next.host}`;
       const wasThere = !subscribe(newId, next.title, `https://${next.host}/`);
       const feed = feeds.find((one) => one.id === newId)!;
+      const wasPrivate = feed.private;
+      feed.private ||= old.private;
       if (!wasThere) {
         const { important, interval, fullPage, named } = old;
         Object.assign(feed, {
-          important, interval, fullPage, named, private: old.private || feed.private, title: named ? old.title : feed.ownTitle,
+          important, interval, fullPage, named, title: named ? old.title : feed.ownTitle,
         });
         listFolders();
         folders.copyPlaces(id, newId);
       }
       removed.add(id);
+      replaced.set(id, () => {
+        if (!wasPrivate) feed.private = false;
+        if (!wasThere) removed.add(newId);
+        removed.delete(id);
+      });
       announce();
       return { feed: info(feed), wasThere };
+    },
+    undoReplace: async (id) => {
+      const undo = replaced.get(id);
+      if (!undo) return isPresent(id) ? undefined : fail("not_found");
+      undo();
+      replaced.delete(id);
+      announce();
     },
     // As if a file with these was chosen. One is there already, and one has a bad address.
     importFeeds: async () => {

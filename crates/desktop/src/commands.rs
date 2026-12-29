@@ -243,6 +243,11 @@ pub async fn replace_feed<R: Runtime>(
     backend(&app)?.replace_feed(&id, &link).await
 }
 
+#[tauri::command(async)]
+pub fn undo_replace<R: Runtime>(app: AppHandle<R>, id: String) -> Answer<()> {
+    backend(&app)?.undo_replace(&id)
+}
+
 #[tauri::command]
 pub async fn import_feeds<R: Runtime>(app: AppHandle<R>) -> Answer<Option<ImportReport>> {
     backend(&app)?.import_feeds().await

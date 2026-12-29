@@ -12,12 +12,12 @@ use super::landing::check_service;
 use super::refresh::{Asks, is_paused, save_feed};
 use super::{Asker, Pace, PipelineError, blocking, fetcher_for, successful};
 use crate::fetch::{FetchError, Fetcher, Response};
-use crate::sources::discover::find_feeds;
+use crate::sources::discover::{Found, find_feeds};
 use crate::sources::{FeedSource, ParsedFeed, Resolution, Source, Sources, is_closed_page};
-use crate::store::{FetchState, Store, StoreError};
+use crate::store::{FetchState, Store, StoreError, own_title};
 
 /// How many of the feeds that a page names are tried.
-const MAX_CANDIDATES: usize = 5;
+pub(super) const MAX_CANDIDATES: usize = 5;
 /// The largest page that is searched for feeds, in bytes. A feed may be larger.
 const MAX_PAGE: usize = 10_000_000;
 
@@ -101,10 +101,9 @@ impl<'a> Subscriber<'a> {
             Err((error, Some(page))) => (error, page),
             Err((error, None)) => return Err(error),
         };
-        let found = spawn_blocking(move || named_feeds(&page)).await;
-        let (candidates, declared) = found.unwrap_or_else(|_| Ok(Default::default()))?;
+        let Found { all, declared, .. } = feeds_on(page).await?;
         let mut reason = None;
-        for (n, link) in candidates.iter().take(MAX_CANDIDATES).enumerate() {
+        for (n, link) in all.iter().take(MAX_CANDIDATES).enumerate() {
             match self.add(link).await {
                 Ok(feed) => return Ok(feed),
                 // The database failed, not the feed.
@@ -162,12 +161,14 @@ impl<'a> Subscriber<'a> {
         let (answer, mut turn) = asker.ask(source, source.plan(link)).await;
         let answer = answer.and_then(successful);
         let response = Arc::new(answer.map_err(|error| failed(error.into()))?);
-        // As in a refresh, the turn is held until all is saved, unless more was asked.
-        let (parsed, _turn) = match asker.read(link, &response, &mut turn).await {
-            Ok(parsed) => asker.add_more(link, parsed, turn).await,
-            Err(error) => return Err((error.into(), Some(response))),
-        };
-        blocking(|| self.save(link, present, parsed, &response)).map_err(failed)
+        match asker.read(link, &response, &mut turn).await {
+            Ok(parsed) => {
+                // As in a refresh, the turn is held until all is saved, unless more was asked.
+                let (parsed, _turn) = asker.add_more(link, parsed, turn).await;
+                blocking(|| self.save(link, present, parsed, &response)).map_err(failed)
+            }
+            Err(error) => Err((error.into(), Some(response))),
+        }
     }
 
     fn save(
@@ -184,12 +185,7 @@ impl<'a> Subscriber<'a> {
         }
         // The other spelling may be a feed that is there, or was.
         let link = &s.address_to_add(link, answered)?;
-        // Never the whole link, which may hold a token.
-        let title = match parsed.title.as_str() {
-            "" => link.host_str().unwrap_or_default(),
-            title => title,
-        };
-        let feed = s.add_feed(link, title, parsed.site.as_ref())?;
+        let feed = s.add_feed(link, &own_title(&parsed.title, link), parsed.site.as_ref())?;
         let feed = s.settle_address(feed, answered)?;
         self.allow(feed, link)?;
         let started = s.fetch_state(feed)?;
@@ -222,8 +218,13 @@ impl<'a> Subscriber<'a> {
     }
 }
 
-/// The feeds that a page names, and how many of them it declares as its own.
-fn named_feeds(page: &Response) -> Result<(Vec<Url>, usize), PipelineError> {
+/// The feeds that a page may have. None when the parser panics.
+pub(super) async fn feeds_on(page: Arc<Response>) -> Result<Found, PipelineError> {
+    let found = spawn_blocking(move || named_feeds(&page)).await;
+    found.unwrap_or_else(|_| Ok(Found::default()))
+}
+
+fn named_feeds(page: &Response) -> Result<Found, PipelineError> {
     check_service(&page.final_url)?;
     if page.body.len() > MAX_PAGE {
         return Err(FetchError::TooLarge.into());
@@ -258,6 +259,6 @@ mod tests {
                 "{url}: {found:?}"
             );
         }
-        assert_eq!(answered("https://news.example/one").unwrap().1, 1);
+        assert_eq!(answered("https://news.example/one").unwrap().declared, 1);
     }
 }

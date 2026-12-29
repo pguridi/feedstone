@@ -35,6 +35,7 @@ export function useHomeCommands(
 ): {
   commands: Commands;
   offerUndo: OfferUndo;
+  fail: (text: string) => void;
   /** Says when a change was not stored. */
   orSay: (stored: Promise<unknown>) => void;
   markAllDone: (list: ListId) => Promise<void>;
@@ -180,5 +181,5 @@ export function useHomeCommands(
       },
     },
   });
-  return { commands, offerUndo, orSay, markAllDone, openOriginal };
+  return { commands, offerUndo, fail, orSay, markAllDone, openOriginal };
 }

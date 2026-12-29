@@ -416,21 +416,15 @@ fn the_text_that_stands_for_a_saved_one_is_never_dropped() {
 fn a_new_owner_is_remembered_when_two_feeds_become_one() {
     let t = TestStore::new();
     let (old, new) = both(&t);
-    let noted = |feed: Uuid| -> Option<String> {
-        let sql = "SELECT new_owner_at FROM feed WHERE id = ?1";
-        t.sql()
-            .query_row(sql, [feed.as_bytes()], |row| row.get(0))
-            .unwrap()
-    };
     // Following again a feed that works is no new owner.
     add(&t, "http://a.example/feed");
-    assert_eq!(noted(old), None);
+    assert_eq!(t.owner(old), None);
     change(&t, old, |state| state.stopped_at = Some(Timestamp::now()));
     add(&t, "http://a.example/feed");
-    let at = noted(old);
-    assert!(at.is_some() && noted(new).is_none());
+    let at = t.owner(old);
+    assert!(at.is_some() && t.owner(new).is_none());
     settle(&t, old, "https://a.example/feed");
-    assert_eq!(noted(new), at);
+    assert_eq!(t.owner(new), at);
 }
 
 /// The other article was only read, so nobody saved this text.
@@ -2375,6 +2369,35 @@ async fn a_request_that_gets_no_answer_ends_and_lets_the_next_one_start() {
     }
     assert!(timeout(NEVER, run_due(&world)).await.expect("it ends"));
     assert_eq!(world.asked(&silent.feed).len(), 4);
+}
+
+/// After an import, the icon of its site may be there before the feed was read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_podcast_gets_its_cover_at_once() {
+    for (sound, is_due) in [
+        (
+            r#"<enclosure url="https://a.example/1.mp3" type="audio/mpeg"/>"#,
+            true,
+        ),
+        ("", false),
+    ] {
+        let mut world = World::new();
+        let site = world
+            .server(move |_| {
+                let image = "<image><url>https://a.example/cover.png</url></image><item>";
+                let feed = rss(&["One"]).replacen("<item>", &format!("{image}{sound}"), 1);
+                ok(&feed)
+            })
+            .await;
+        let feed = world.follow_working(&site);
+        let sql = "INSERT INTO feed_icon (feed_id, file, next_at)
+            VALUES (?1, zeroblob(32), '2090-01-01T00:00:00.000000000Z')";
+        world.t.sql().execute(sql, [feed.as_bytes()]).unwrap();
+        run(&world.refresher(vec![]), Which::All).await;
+        let sql = "SELECT next_at IS NULL FROM feed_icon WHERE offered IS NOT NULL";
+        let due: bool = world.t.sql().query_row(sql, [], |row| row.get(0)).unwrap();
+        assert_eq!(due, is_due);
+    }
 }
 
 /// Also of a feed that names none any more. Its icon is looked for later, from this address.
@@ -4430,6 +4453,79 @@ async fn a_feed_that_is_asked_as_a_witness_never_fails() {
         run(&world.refresher_of_all(), Which::Due).await;
         assert_eq!(world.counted(dead), (1, 0), "{is_silent}");
     }
+}
+
+/// A site that is down for a minute must not make a good feed look like a failing one, only because it was
+/// asked for another.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_witness_without_an_answer_keeps_its_state() {
+    let mut world = World::new();
+    let dead = world.public("dead.example", |_| status(404)).await;
+    let mut silent = vec![];
+    for host in ["a.example", "b.example"] {
+        let feed = world.public(host, |_| broken()).await;
+        plan(&world, feed, 20);
+        silent.push((host, feed));
+    }
+    let states =
+        |world: &World| -> Vec<_> { silent.iter().map(|(_, feed)| world.state(*feed)).collect() };
+    let before = states(&world);
+    run(&world.refresher_of_all(), Which::Due).await;
+    assert_eq!(
+        silent.iter().map(|(host, _)| world.hits(host)).max(),
+        Some(1)
+    );
+    assert_eq!(states(&world), before);
+    assert_eq!(world.counted(dead), (0, 0));
+}
+
+/// The same for those that are asked to see whether this computer is offline, when one of them answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_probe_without_an_answer_keeps_its_state_when_another_has_one() {
+    let mut world = World::new();
+    // It gets no answer, so others are asked.
+    let dead = world.public("dead.example", |_| broken()).await;
+    let mut others = vec![];
+    for host in ["a.example", "b.example", "c.example"] {
+        let is_silent = host != "b.example";
+        let answer = move |_: &str| if is_silent { broken() } else { login_page() };
+        let feed = world.public(host, answer).await;
+        plan(&world, feed, 20);
+        others.push((host, feed));
+    }
+    let states =
+        |world: &World| -> Vec<_> { others.iter().map(|(_, feed)| world.state(*feed)).collect() };
+    let before = states(&world);
+    run(&world.refresher_of_all(), Which::Due).await;
+    for (host, _) in &others {
+        assert_eq!(world.hits(host), 1, "{host}");
+    }
+    assert_eq!(states(&world), before);
+    // It is not one of them that is offline.
+    assert_eq!(world.state(dead).failures, 1);
+}
+
+/// The error stays then, but not a day of failure.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_probe_counts_no_day_even_when_its_state_cannot_be_taken_back() {
+    let mut world = World::new();
+    world.public("dead.example", |_| broken()).await;
+    let silent = world.public("a.example", |_| broken()).await;
+    let good = world.public("b.example", |_| ok(&rss(&["News"]))).await;
+    for feed in [silent, good] {
+        plan(&world, feed, 20);
+    }
+    let sql = format!(
+        "CREATE TRIGGER broken BEFORE UPDATE ON fetch_state
+         WHEN new.feed_id = x'{}' AND new.last_error IS NULL
+         BEGIN SELECT RAISE(ABORT, 'broken'); END;",
+        silent.simple()
+    );
+    world.t.sql().execute_batch(&sql).unwrap();
+    run(&world.refresher_of_all(), Which::Due).await;
+    assert_eq!(world.hits("a.example"), 1);
+    assert_eq!(world.state(silent).failures, 1);
+    assert_eq!(world.counted(silent), (0, 0));
 }
 
 /// What a server asks for holds, whoever asked it.

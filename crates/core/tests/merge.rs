@@ -6346,6 +6346,26 @@ fn a_library_from_before_014_shows_no_wrong_icon_while_the_backlog_runs() {
     assert_eq!(after, before);
 }
 
+/// An older version of the app may have written another title than this one would.
+#[test]
+fn a_title_that_the_backlog_of_014_changes_is_found() {
+    let t = TestStore::new();
+    t.created(genuine(t.feed("news")));
+    let title = t.cards()[0].title.clone().unwrap();
+    t.change("UPDATE article SET title = 'Zanzibar'");
+    t.change("UPDATE search_row SET outdated = 1");
+    catch_up(&t.store, 100);
+    let found = |t: &TestStore, words: &str| {
+        let query = Query::parse(words).unwrap();
+        t.store.search(&query, None).unwrap().items.len()
+    };
+    assert_eq!(found(&t, "zanzibar"), 1);
+    t.sql().execute_batch(BACK_TO_VERSION_13).unwrap();
+    let t = t.copy();
+    catch_up(&t.store, 100);
+    assert_eq!((found(&t, "zanzibar"), found(&t, &title)), (0, 1));
+}
+
 impl TestStore {
     fn icon_of(&self, feed: Uuid) -> Option<u8> {
         self.info(feed).icon.map(|file| file[0])
@@ -6398,6 +6418,23 @@ fn a_new_owner_of_an_address_takes_no_picture_over() {
     let new = with_text(genuine(feed), "Buy now.");
     assert_eq!(t.store.save_item(new).unwrap(), Saved::Updated(id));
     assert_eq!(t.beside(id), (Some(7), None));
+}
+
+/// The page is of the new owner too, though the feed was not read again. The card has its title.
+#[test]
+fn a_page_of_a_new_owner_takes_no_picture_over() {
+    for has_new_owner in [false, true] {
+        let t = TestStore::new();
+        let feed = t.feed("news");
+        let id = t.created(genuine(feed));
+        t.has_picture(id, "feed", OF_FEED, "https://news.example/a.png");
+        if has_new_owner {
+            t.stop(feed, Timestamp::now());
+            t.new_feed("news");
+        }
+        t.load_story(id);
+        assert_eq!(t.beside(id).1, (!has_new_owner).then_some(OF_FEED));
+    }
 }
 
 /// A redirect to another site is the same: its words come, and the picture of the first one goes.

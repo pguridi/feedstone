@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 
 use jiff::{SignedDuration, Timestamp};
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, Rows, TransactionBehavior, params};
 use uuid::Uuid;
 
 use super::address::is_followed;
@@ -116,20 +116,13 @@ impl Store {
         };
         // The extra one tells that there is a next page.
         let most = PAGE as usize + 1;
-        let mut found = match walk(&conn, &feeds, cursor, most)? {
+        let found = match walk(&conn, &feeds, cursor, most)? {
             Some(found) => found,
             None => from_feeds(&conn, &feeds, None, cursor, most)?,
         };
-        let has_next = found.len() == most;
-        found.truncate(PAGE as usize);
-        let next = found.last().filter(|_| has_next).copied();
-        let (items, skipped) = cards_of(&conn, &found)?;
+        let (page, skipped) = page_of(&conn, found)?;
         self.skipped_articles.store(skipped, Ordering::Relaxed);
-        Ok(Page {
-            items,
-            next,
-            moment,
-        })
+        Ok(Page { moment, ..page })
     }
 
     /// Marks all that is in a list as done at one time, which `undo_done_all` takes back. Also tells
@@ -282,6 +275,29 @@ fn from_feeds(
         Json(feeds),
         seen
     ])?;
+    places(&mut rows, most)
+}
+
+/// The page with the first `PAGE` of these articles. One more tells that there is a next page. Also counts the
+/// damaged ones.
+pub(super) fn page_of(
+    conn: &Connection,
+    mut found: Vec<Cursor>,
+) -> rusqlite::Result<(Page, usize)> {
+    let has_next = found.len() > PAGE as usize;
+    found.truncate(PAGE as usize);
+    let next = found.last().filter(|_| has_next).copied();
+    let (items, skipped) = cards_of(conn, &found)?;
+    let page = Page {
+        items,
+        next,
+        moment: None,
+    };
+    Ok((page, skipped))
+}
+
+/// The next places from a query, without those that are damaged.
+pub(super) fn places(rows: &mut Rows, most: usize) -> rusqlite::Result<Vec<Cursor>> {
     let mut found = vec![];
     while found.len() < most
         && let Some(row) = rows.next()?

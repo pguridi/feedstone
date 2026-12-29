@@ -48,6 +48,7 @@ export const tauriApi: Api = {
   retryFeed: (id, accept) => call("retry_feed", { id, accept }),
   findReplacement: (id) => call("find_replacement", { id }),
   replaceFeed: (id, link) => call("replace_feed", { id, link }),
+  undoReplace: (id) => call("undo_replace", { id }),
   importFeeds: () => call("import_feeds"),
   exportFeeds: (includePrivate) => call("export_feeds", { includePrivate }),
   openDiscussion: (articleId, source, url) => call("open_discussion", { articleId, source, url }),

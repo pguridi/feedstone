@@ -656,8 +656,9 @@ impl Store {
             true => &page.text,
             false => "",
         };
+        let is_new_owners = is_of_new_owner(&tx, article, &page.final_url)?;
         let keeps_page = keeps_saved_page(&tx, article, replacement)?
-            || (is_of_new_owner(&tx, article, &page.final_url)? && mended_is_saved(&tx, article)?);
+            || (is_new_owners && mended_is_saved(&tx, article)?);
         let source = ContentSource::Page;
         let mut version = Version {
             entry: page.loaded_for,
@@ -684,6 +685,9 @@ impl Store {
         save_version(&tx, article, source, &mut version, &|_| false)?;
         versions::page_came(&tx, article)?;
         pictures::page_came(&tx, article, value(&version.metadata.image))?;
+        if is_new_owners {
+            pictures::words_moved(&tx, article)?;
+        }
         merge::page_changed(&tx, article, &before)?;
         let mut changed = match feed_of(&tx, article)? {
             Some(feed) => merge::place(&tx, feed, &[article])?,

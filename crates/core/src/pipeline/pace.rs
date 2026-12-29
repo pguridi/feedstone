@@ -330,6 +330,14 @@ impl Pace {
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn end_of_pause(&self, url: &Url) -> Option<Timestamp> {
+        self.state()
+            .pauses
+            .get(&Host::of(url))
+            .map(|pause| pause.end)
+    }
+
     pub fn new() -> Pace {
         Pace::default()
     }
