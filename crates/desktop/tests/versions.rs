@@ -1,4 +1,5 @@
-//! The versions of an article, through the commands. Nothing reaches the network or the real browser.
+//! The versions of an article, through the commands. Nothing reaches the network or the real browser: the
+//! only site is a local one.
 
 mod common;
 
@@ -393,4 +394,71 @@ fn a_page_that_fails_beside_its_saved_text_does_not_call_that_the_text_of_the_fe
     let view = setup.app.call("open_article", args).unwrap();
     assert!(view["blocks"].to_string().contains(lines[1]));
     assert_eq!(view["missing"], "update", "{}", view["pageError"]);
+}
+
+const FIRST: &str = "The council counted one lamp in the harbour on Monday. It says that the lamp stays lit all \
+                     night, that ships can see it from far away, and that nobody has to pay for the oil.";
+const CORRECTED: &str = "The council counted two lamps in the harbour on Monday. It says that both stay lit all \
+                         night, that ships can see them from far away, and that nobody has to pay for the oil.";
+const CUT: &str = "The council counted two lamps in the harbour.";
+
+/// The feed of the local site, with the whole text of its one story.
+fn whole_story(site: &common::Setup, text: &str) -> String {
+    let link = site.url("/story");
+    let item = format!(
+        "<item><guid>{link}</guid><title>The lamps</title><link>{link}</link><content:encoded \
+         xmlns:content=\"http://purl.org/rss/1.0/modules/content/\"><![CDATA[<p>{text}</p>]]></content:encoded></item>"
+    );
+    common::rss("Harbour news", &item)
+}
+
+/// A feed gives a text, then a corrected one, then one that lost more than half. `then` gets the article
+/// after the first text. Afterwards the reader has the story and its list of versions.
+fn after_all_texts(then: impl FnOnce(&common::Setup, &str)) -> (common::Setup, String) {
+    let setup = common::Setup::new();
+    let feed = setup.add("/feed", &whole_story(&setup, FIRST));
+    let list = json!({ "list": { "type": "feed", "id": feed }, "cursor": null });
+    let id = setup.call("articles_in", list).unwrap()["items"][0]["id"].clone();
+    let id = id.as_str().unwrap().to_owned();
+    then(&setup, &id);
+    for text in [CORRECTED, CUT] {
+        setup.serve("/feed", common::xml(&whole_story(&setup, text)));
+        setup.call("refresh", json!({})).unwrap();
+    }
+    (setup, id)
+}
+
+/// The words of a view, and why a newer text waits beside them.
+fn shown(view: &Value) -> (String, &Value) {
+    let text = view["blocks"][0]["kind"]["Paragraph"]["text"][0]["Text"].as_str();
+    let text = text.unwrap_or_else(|| panic!("{view}"));
+    (text.to_owned(), &view["history"]["waiting"]["why"])
+}
+
+#[test]
+fn a_corrected_text_is_shown_and_a_line_tells_of_a_cut_one() {
+    let (setup, id) = after_all_texts(|_, _| {});
+    let args = json!({ "id": id, "asked": true });
+    let view = setup.call("open_article", args.clone()).unwrap();
+    assert_eq!(shown(&view), (CORRECTED.into(), &json!("short")));
+    assert_eq!(view["history"]["count"], 3);
+    setup.call("show_newest", json!({ "id": id })).unwrap();
+    let view = setup.call("open_article", args).unwrap();
+    assert_eq!(shown(&view), (CUT.into(), &json!(null)));
+    assert_eq!(setup.hits("/story"), 0, "the feed has the whole text");
+}
+
+#[test]
+fn a_saved_text_stays_and_a_line_tells_of_the_newest() {
+    let (setup, id) = after_all_texts(|setup, id| {
+        let args = json!({ "id": id, "saved": true });
+        setup.call("set_saved", args).unwrap();
+    });
+    let args = json!({ "id": id, "asked": true });
+    let view = setup.call("open_article", args).unwrap();
+    assert_eq!(shown(&view), (FIRST.into(), &json!("saved")));
+    let waiting = &view["history"]["waiting"]["id"];
+    let args = json!({ "id": id, "version": waiting });
+    let newest = setup.call("open_version", args).unwrap();
+    assert_eq!(shown(&newest).0, CUT);
 }
