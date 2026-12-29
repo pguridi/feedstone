@@ -168,6 +168,33 @@ fn each_address_is_public_and_tracks_nobody() {
     }
 }
 
+/// Another host can get another owner more easily, so each one here was looked at. None is shared by
+/// many: see `docs/catalogue.md`.
+#[test]
+fn few_other_addresses_are_on_another_host_than_their_feed() {
+    let host = |url: &Url| {
+        let host = url.host_str().unwrap();
+        host.trim_start_matches("www.").to_owned()
+    };
+    let elsewhere = feeds()
+        .iter()
+        .flat_map(|feed| feed.also.iter().map(move |other| (feed, other)))
+        .filter(|(feed, other)| host(&feed.url) != host(other))
+        .map(|(feed, other)| (feed.id.as_str(), other.as_str()));
+    assert_eq!(
+        elsewhere.collect::<Vec<_>>(),
+        [
+            ("the_register", "https://www.theregister.com/feed"),
+            (
+                "daily_wtf",
+                "https://syndication.thedailywtf.com/TheDailyWtf"
+            ),
+            ("its_foss", "https://itsfoss.com/rss/"),
+            ("gastropod", "https://gastropod.com/feed/"),
+        ]
+    );
+}
+
 /// Why an address cannot be in the catalogue.
 fn problem(url: &Url) -> Option<&'static str> {
     let host = url.host_str().unwrap_or_default();

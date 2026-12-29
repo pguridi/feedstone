@@ -38,7 +38,7 @@ impl Mark {
 impl Store {
     /// The marks of the feeds of the catalogue, by their IDs. Most have none.
     pub fn catalogue_marks(&self) -> Result<HashMap<&'static str, Mark>, StoreError> {
-        Ok(marks(&self.known_feeds()?))
+        Ok(marks(&self.known_feeds()?).by_id)
     }
 
     /// The feed of the catalogue that can best take the place of a dead one: another one of its site,
@@ -47,7 +47,7 @@ impl Store {
         let known = self.known_feeds()?;
         let row = known.iter().find(|row| row.id == dead);
         let row = row.ok_or(StoreError::NotFound)?;
-        self.best_of(row, others(row), &known, &marks(&known))
+        self.best_of(row, others(row), &marks(&known))
     }
 
     /// The same for each feed that stopped and is followed, where there is one.
@@ -65,7 +65,7 @@ impl Store {
         let marks = marks(&known);
         let mut found = HashMap::new();
         for (row, others) in with_others {
-            let best = self.best_of(row, others, &known, &marks)?;
+            let best = self.best_of(row, others, &marks)?;
             found.extend(best.map(|best| (row.id, best)));
         }
         Ok(found)
@@ -76,18 +76,9 @@ impl Store {
         &self,
         row: &KnownFeed,
         mut others: Vec<&'static CatalogueFeed>,
-        known: &[KnownFeed],
-        marks: &HashMap<&'static str, Mark>,
+        marks: &Marks,
     ) -> Result<Option<&'static CatalogueFeed>, StoreError> {
-        let mark = |feed: &CatalogueFeed| marks.get(&*feed.id).copied();
-        let works = |feed: &CatalogueFeed| match mark(feed) {
-            Some(Mark::Hidden) => false,
-            Some(Mark::Followed(id)) => known
-                .iter()
-                .any(|row| row.id == id && row.stopped_at.is_none()),
-            _ => true,
-        };
-        others.retain(|feed| works(feed));
+        others.retain(|feed| !marks.stopped.contains(&*feed.id));
         let language = match at_address(&row.url) {
             Some(own) => Some(own.language),
             None if others.len() > 1 => self.language_of(row.id)?,
@@ -95,7 +86,7 @@ impl Store {
         };
         // Of equal ones, the first.
         Ok(others.into_iter().min_by_key(|feed| {
-            let is_followed = matches!(mark(feed), Some(Mark::Followed(_)));
+            let is_followed = matches!(marks.by_id.get(&*feed.id), Some(Mark::Followed(_)));
             (Some(feed.language) != language, is_followed)
         }))
     }
@@ -122,7 +113,8 @@ impl Store {
     fn known_feeds(&self) -> Result<Vec<KnownFeed>, StoreError> {
         let conn = self.conn();
         let mut statement = conn.prepare_cached(
-            "SELECT feed.id, url, site, deleted_at IS NULL AS is_followed, stopped_at
+            "SELECT feed.id, url, site, deleted_at IS NULL AS is_followed, stopped_at,
+                 new_owner_at IS NOT NULL AS has_new_owner
              FROM feed
              JOIN subscription ON subscription.feed_id = feed.id
              LEFT JOIN fetch_state ON fetch_state.feed_id = feed.id
@@ -135,6 +127,7 @@ impl Store {
                 site: or_missing(row, "site")?.map(|Link(site)| site),
                 is_followed: row.get("is_followed")?,
                 stopped_at: time(row, "stopped_at")?,
+                has_new_owner: row.get("has_new_owner")?,
             })
         })?;
         Ok(collect_readable(rows)?.0)
@@ -150,48 +143,58 @@ fn others(row: &KnownFeed) -> Vec<&'static CatalogueFeed> {
         .collect()
 }
 
-fn marks(known: &[KnownFeed]) -> HashMap<&'static str, Mark> {
-    let mut marks = HashMap::new();
-    // Removed, but not because they had stopped.
-    let mut worked = HashSet::new();
+/// What the feeds that the user follows or followed say about those of the catalogue.
+struct Marks {
+    by_id: HashMap<&'static str, Mark>,
+    /// Those whose own address does not work here. The user can still follow one through another address.
+    stopped: HashSet<&'static str>,
+}
+
+fn marks(known: &[KnownFeed]) -> Marks {
+    let mut by_id = HashMap::new();
+    // Whether one at its own address is followed, and whether it works. Several rows can have spellings
+    // of one address: a followed one counts more than a removed one, and then one that works.
+    let mut own = HashMap::new();
     let mut others = vec![];
     for row in known {
-        match at_address(&row.url) {
-            // Several rows can have spellings of one address.
-            Some(feed) if row.is_followed => {
-                marks.insert(feed.id.as_str(), Mark::Followed(row.id));
+        if let Some(feed) = at_address(&row.url) {
+            if row.is_followed {
+                by_id.insert(feed.id.as_str(), Mark::Followed(row.id));
             }
-            Some(feed) => match row.stopped_at {
-                None => {
-                    worked.insert(feed.id.as_str());
-                }
-                Some(at) if at > checked() => {
-                    marks.entry(&feed.id).or_insert(Mark::Hidden);
-                }
-                Some(_) => {}
-            },
-            None if row.is_followed => match leading_to(&row.url) {
-                // Once that address stopped, the one of the catalogue can take its place.
-                Some(feed) if row.stopped_at.is_none() => {
-                    marks.insert(feed.id.as_str(), Mark::Followed(row.id));
+            // When a removed one stopped before the last check, the project saw it work since.
+            if row.is_followed || row.stopped_at.is_none_or(|at| at > checked()) {
+                let state = (row.is_followed, row.stopped_at.is_none());
+                let best = own.entry(feed.id.as_str()).or_default();
+                *best = state.max(*best);
+            }
+        } else if row.is_followed {
+            match leading_to(&row.url) {
+                // Once this address stopped, or may belong to somebody else, it is no longer that feed.
+                Some(feed) if row.stopped_at.is_none() && !row.has_new_owner => {
+                    by_id.insert(&feed.id, Mark::Followed(row.id));
                 }
                 _ => others.push((row.id, row.site.as_ref().unwrap_or(&row.url))),
-            },
-            None => {}
+            }
         }
     }
-    marks.retain(|id, mark| *mark != Mark::Hidden || !worked.contains(id));
+    let mut stopped = HashSet::new();
+    for (id, (_, works)) in own {
+        if !works {
+            stopped.insert(id);
+            by_id.entry(id).or_insert(Mark::Hidden);
+        }
+    }
     for (id, site) in others {
         let feeds = of_site(site);
         // With several subjects, nobody knows which of them this feed has.
         if let Some(first) = feeds.first()
             && feeds.iter().all(|feed| feed.topics[0] == first.topics[0])
-            && feeds.iter().all(|feed| !marks.contains_key(&*feed.id))
+            && feeds.iter().all(|feed| !by_id.contains_key(&*feed.id))
         {
-            marks.insert(&first.id, Mark::SameSite(id));
+            by_id.insert(&first.id, Mark::SameSite(id));
         }
     }
-    marks
+    Marks { by_id, stopped }
 }
 
 /// Its address may hold a private token.
@@ -201,4 +204,6 @@ struct KnownFeed {
     site: Option<Url>,
     is_followed: bool,
     stopped_at: Option<Timestamp>,
+    /// Whether its address may have got another owner since the user followed it.
+    has_new_owner: bool,
 }

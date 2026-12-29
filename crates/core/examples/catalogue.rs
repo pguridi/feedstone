@@ -18,7 +18,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::error::Error;
-use std::fmt::Write as _;
+use std::fmt::{Display, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -130,6 +130,8 @@ where
 enum Problem {
     /// The site is there but does not want to answer this computer, or not now.
     Refused(u16),
+    /// No answer came at all, perhaps because of our network.
+    Lost(String),
     Failed(String),
 }
 
@@ -139,11 +141,11 @@ impl From<String> for Problem {
     }
 }
 
-impl std::fmt::Display for Problem {
+impl Display for Problem {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Problem::Refused(status) => write!(f, "status {status}"),
-            Problem::Failed(why) => f.write_str(why),
+            Problem::Lost(why) | Problem::Failed(why) => f.write_str(why),
         }
     }
 }
@@ -160,7 +162,10 @@ async fn get(fetcher: &Fetcher, request: Request) -> Result<Response, Problem> {
         tokio::time::sleep(BEFORE_RETRY).await;
         answer = fetcher.get(request).await;
     }
-    let response = answer.map_err(|error| error.to_string())?;
+    let response = answer.map_err(|error| match error {
+        FetchError::Timeout | FetchError::Network => Problem::Lost(error.to_string()),
+        _ => Problem::Failed(error.to_string()),
+    })?;
     check_status(response.status)?;
     Ok(response)
 }
@@ -388,8 +393,8 @@ fn report_sites(sites: &[(Url, Named)]) -> String {
     text
 }
 
-/// Another address of a feed, and where it leads: nothing when no good feed came.
-type Other = (&'static CatalogueFeed, &'static Url, Option<Url>);
+/// Another address of a feed, and where it leads.
+type Other = (&'static CatalogueFeed, &'static Url, Result<Url, Problem>);
 
 /// Asks each other address of the feeds once.
 async fn ask_others() -> Vec<Other> {
@@ -400,7 +405,7 @@ async fn ask_others() -> Vec<Other> {
         others.collect(),
         |(_, url)| url,
         |fetcher, (feed, url)| async move {
-            let reading = ask_feed(&fetcher, url).await.ok();
+            let reading = ask_feed(&fetcher, url).await;
             (feed, url, reading.map(|reading| reading.answered_from))
         },
     )
@@ -408,19 +413,23 @@ async fn ask_others() -> Vec<Other> {
 }
 
 fn report_others(others: &[Other]) -> String {
-    let wrong: Vec<_> = others
-        .iter()
-        .filter(|(feed, _, answered)| answered.as_ref().and_then(at_address) != Some(*feed))
-        .collect();
-    let mut text = format!(
-        "\n## Other addresses that do not lead to their feed: {}\n\n",
-        wrong.len()
-    );
-    for (feed, url, answered) in wrong {
-        let answered = answered.as_ref().map_or("no good feed", Url::as_str);
-        let _ = writeln!(text, "- `{}` <{url}>: {answered}", feed.id);
+    let (mut wrong, mut unknown) = (vec![], vec![]);
+    for (feed, url, answer) in others {
+        let line = |what: &dyn Display| format!("- `{}` <{url}>: {what}\n", feed.id);
+        match answer {
+            Ok(answered) if at_address(answered) == Some(*feed) => {}
+            Ok(answered) => wrong.push(line(answered)),
+            Err(why @ Problem::Failed(_)) => wrong.push(line(why)),
+            Err(why) => unknown.push(line(why)),
+        }
     }
-    text
+    format!(
+        "\n## Other addresses that do not lead to their feed: {}\n\n{}\n## Other addresses that gave no answer, which counts for nothing: {}\n\n{}",
+        wrong.len(),
+        wrong.concat(),
+        unknown.len(),
+        unknown.concat()
+    )
 }
 
 /// Remembers the day of a check, unless it says more about our network than about the feeds.
@@ -434,7 +443,7 @@ fn note_day(file: &Path, today: &str, counts: bool) -> std::io::Result<()> {
 async fn visit(fetcher: &Fetcher, feed: CatalogueFeed) -> Checked {
     let (state, differs) = match ask_feed(fetcher, &feed.url).await {
         Err(Problem::Refused(status)) => (State::Refused(status), None),
-        Err(Problem::Failed(why)) => (State::Dead(why), None),
+        Err(Problem::Lost(why) | Problem::Failed(why)) => (State::Dead(why), None),
         Ok(reading) => {
             let mut other = vec![];
             if let Some(rhythm) = reading.rhythm.filter(|rhythm| *rhythm != feed.rhythm) {
@@ -887,24 +896,31 @@ mod tests {
     #[test]
     fn another_address_that_does_not_lead_to_its_feed_is_reported() {
         let feed = feeds().iter().find(|feed| feed.id == "xataka").unwrap();
-        let other = |path: &str, answered: Option<&str>| {
+        let other = |path: &str, answer: Result<&str, Problem>| {
             let url: Url = format!("https://www.xataka.com/{path}").parse().unwrap();
-            let answered = answered.map(|answered| answered.parse().unwrap());
-            (feed, &*Box::leak(Box::new(url)), answered)
+            let answer = answer.map(|answered| answered.parse().unwrap());
+            (feed, &*Box::leak(Box::new(url)), answer)
         };
+        let failed = |why: &str| Err(Problem::Failed(why.to_owned()));
         let report = report_others(&[
-            other("good", Some(feed.url.as_str())),
+            other("good", Ok(feed.url.as_str())),
             // It has something of its own now.
-            other("own", Some("https://www.xataka.com/own")),
+            other("own", Ok("https://www.xataka.com/own")),
             other(
                 "section",
-                Some("https://www.xataka.com/tag/inteligencia-artificial/rss2.xml"),
+                Ok("https://www.xataka.com/tag/inteligencia-artificial/rss2.xml"),
             ),
-            other("lost", None),
+            other("gone", failed("status 404")),
+            other("page", failed("not a feed")),
+            other("refused", Err(Problem::Refused(429))),
+            other("lost", Err(Problem::Lost("no connection".to_owned()))),
         ]);
-        assert!(report.contains("their feed: 3\n"), "{report}");
+        let (wrong, unknown) = report.split_once("gave no answer").unwrap();
+        assert!(wrong.contains("their feed: 4\n"), "{report}");
+        assert!(wrong.contains("/gone>: status 404"), "{report}");
+        assert!(unknown.contains("for nothing: 2\n"), "{report}");
+        assert!(unknown.contains("/refused>: status 429"), "{report}");
         assert!(!report.contains("/good>"), "{report}");
-        assert!(report.contains("/lost>: no good feed"), "{report}");
     }
 
     #[test]

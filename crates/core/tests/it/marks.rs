@@ -18,11 +18,11 @@ fn from_check(seconds: i64) -> Timestamp {
 }
 
 impl TestStore {
-    fn follow_link(&self, link: &str) -> Uuid {
+    pub fn follow_link(&self, link: &str) -> Uuid {
         self.store.add_feed(&url(link), "A feed", None).unwrap()
     }
 
-    fn mark(&self, feed: &CatalogueFeed) -> Option<Mark> {
+    pub fn mark(&self, feed: &CatalogueFeed) -> Option<Mark> {
         let marks = self.store.catalogue_marks().unwrap();
         marks.get(feed.id.as_str()).copied()
     }
