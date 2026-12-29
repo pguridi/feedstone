@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: superpowers:subagent-driven-development (recommended) or superpowers:executing-plans.
 
-**Status:** reviewed twice, waits for the owner. Two questions in section 7.
+**Status:** approved by the owner on 2026-12-29, with both answers of section 7. The trial of the ChatGPT way is postponed, because the owner has no OpenAI account now.
 
 **Goal and architecture:** a feature asks an AI through one gate in Rust. The gate knows what may leave, what it costs at most, and whether it was asked before. Steps 2 to 7 of section 12 of the design.
 
@@ -64,7 +64,7 @@ Sources: [1] [schema](https://developers.openai.com/api/docs/guides/structured-o
 
 **Nobody builds twice**
 
-- **`Secrets` and the Keychain are Task 1 here,** and sync Task 4 only uses them. If sync Task 4 has begun when this plan is approved, Task 1 is struck, and Task 6 waits for it. The coordinator decides that on that day.
+- **`Secrets` and the Keychain are Task 1 here,** and sync Task 4 only uses them.
 - Task 3 waits until `sync-fetcher` is merged, Task 4 until `topics-core` is, because both change `replace.rs` and `address.rs`.
 
 **Migration 019**
@@ -213,7 +213,7 @@ Each is reviewed alone, and merged alone except 4 to 6: each of these has a pull
   - **Another account:** client ID, `sub` and tokens are replaced only after the new sign-in was checked; then the old session is ended. The installation stays.
   - Tokens are renewed 5 minutes before their end, but not before `earliest_refresh_at`, and once after a 401. These end the sign-in: `invalid_grant`, `invalid_refresh_token`, `token_expired`, `refresh_token_expired`, `refresh_token_invalidated`, `refresh_token_reused`.
   - **OpenRouter:** `localhost`, so the listener takes the same port on `127.0.0.1` and `::1`, or another program could answer on the other one; `state` and `key_label=feedstone`, no `limit`.
-  - Merged after the trial. If the plan takes no schema, the rules ask for JSON, and the check of the gate decides **[trial]**.
+  - **Built from the documents, without the trial.** Until somebody with an account has tried it, only local builds offer the ChatGPT way, also when the other ways are shown elsewhere. If the plan takes no schema, the rules ask for JSON, and the check of the gate decides **[trial]**.
   - Tests: `a_failed_change_of_account_keeps_the_old_one`, `each_of_these_codes_ends_the_sign_in`, `cancel_frees_the_port`, `both_loopback_addresses_are_ours`, `a_second_sign_in_ends_the_first`, `a_stream_without_its_end_is_no_answer`, `a_stream_cut_at_every_byte`, `stopping_closes_the_connection`.
 
 - [ ] **Task 8: Settings.** `ui/src/settings/Ai.tsx` with its parts, and the switch in the menu of a private feed. Connections with their state and "Try again"; model for each job; limits; use of this month and today; what waits and why. After the first ChatGPT sign-in once "You're using your ChatGPT plan", with "Got it", because OpenAI asks for it. While no job exists, the choice for each job is not shown. Tests: `only_local_builds_have_it`, `the_key_field_is_emptied`, `cancel_is_always_there`, `each_reason_has_words_and_a_way_out`, keyboard only, the largest letters.
@@ -223,6 +223,8 @@ Each is reviewed alone, and merged alone except 4 to 6: each of these has a pull
 **Review focus:** in Task 5 `sleep_ends_a_request_and_keeps_its_reservation` and `a_request_counts_in_the_month_of_its_start`; in 6 `a_refused_keychain_waits_for_the_user`, `a_local_server_that_is_off_is_asked_later` and `a_replaced_key_stops_requests_with_the_old_one`; in 7 `sleep_does_not_lengthen_a_sign_in`.
 
 ## 7. Questions for the owner
+
+The owner answered yes to both on 2026-12-29.
 
 "Yes" accepts the recommendation with its price.
 
