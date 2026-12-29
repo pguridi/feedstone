@@ -1,8 +1,10 @@
 import { screen, waitFor, within } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
-import type { Api } from "../api";
+import type { Api, Card, FeedInfo } from "../api";
+import { createSampleApi } from "../api/sample";
 import { field } from "../feeds/testing";
-import { card, goFeeds, goHome, goSaved, home, setUpBrowser, showMain, title, withoutFeeds } from "../home/testing";
+import { announce, card, goFeeds, goHome, goSaved, home, later, selectedRow, setUpBrowser, showMain, title, withoutFeeds } from "../home/testing";
 import i18n from "../i18n";
 import en from "../locales/en.json";
 
@@ -76,6 +78,38 @@ test("an address that was added is announced, also without news of articles", as
   await waitFor(() => expect(topics()).toBeNull());
   await user.click(goFeeds());
   expect(await within(screen.getByRole("main")).findByText("new.example")).toBeVisible();
+});
+
+test.each([
+  ["an address", async (user: UserEvent) => user.type(field(), "new.example{Enter}")],
+  ["an import", async (user: UserEvent) => user.click(screen.getByRole("button", { name: en.feeds.move.import }))],
+])("after the first feed came with %s, the focus is on Home while there is nothing to read", async (_name, add) => {
+  const { user } = await showStart({ home: async () => home() });
+  await add(user);
+  expect(await screen.findByText(en.home.empty.no_articles.title)).toBeVisible();
+  await waitFor(() => expect(goHome()).toHaveFocus());
+});
+
+test("the first article of the first feed takes the focus, also when it comes later", async () => {
+  const base = await withoutFeeds();
+  let rest: Card[] = [];
+  const { api, user } = await showStart({ ...base, home: async () => home({ rest }) });
+  await user.type(field(), "new.example{Enter}");
+  await waitFor(() => expect(goHome()).toHaveFocus());
+  rest = [card("first"), card("second")];
+  await announce(api);
+  await waitFor(() => expect(selectedRow()).toHaveFocus());
+  expect(selectedRow()).toHaveTextContent("Title first");
+});
+
+test("the first feed takes no focus from who went elsewhere", async () => {
+  const added = later<FeedInfo>();
+  const { api, user } = await showStart({ addFeed: () => added.promise });
+  await user.type(field(), "new.example{Enter}");
+  await user.click(goSaved());
+  added.resolve(await createSampleApi([]).addFeed("https://new.example"));
+  await announce(api);
+  expect(goSaved()).toHaveFocus();
 });
 
 test("Try again loads the feeds too, so that Home offers to add the first one", async () => {
