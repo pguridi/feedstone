@@ -60,6 +60,7 @@
     "allow-find-replacement",
     "allow-replace-feed",
     "allow-undo-replace",
+    "allow-pictures",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

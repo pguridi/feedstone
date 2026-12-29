@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Api, Card, Home, ListId, Page } from "../api";
+import type { Api, Card, CardPictures, Home, ListId, Page } from "../api";
 import { useApi } from "../api/context";
 import { useStable } from "../hooks/useStable";
 
@@ -64,6 +64,23 @@ function append(lists: Loaded, page: Loaded): Loaded {
   return { ...lists, rest: [...lists.rest, ...page.rest.filter(({ id }) => !known.has(id))], next: page.next, indexing: page.indexing };
 }
 
+/**
+ * Puts new icons and thumbnails into the cards that are there. The card of another site by now keeps its own.
+ * What does not change stays the same object, so that nothing renders for it.
+ */
+function withPictures(lists: Loaded, pictures: CardPictures[]): Loaded {
+  const known = new Map(pictures.map((shown) => [shown.id, shown]));
+  const show = (cards: Card[]) => {
+    const next = cards.map((card) => {
+      const { site, icon, thumbnail } = known.get(card.id) ?? card;
+      return site !== card.site || (icon === card.icon && thumbnail === card.thumbnail) ? card : { ...card, icon, thumbnail };
+    });
+    return next.some((card, index) => card !== cards[index]) ? next : cards;
+  };
+  const [priority, rest] = [show(lists.priority), show(lists.rest)];
+  return priority === lists.priority && rest === lists.rest ? lists : { ...lists, priority, rest };
+}
+
 /** How many articles to load again. After an end without any, those that a later page may have now. */
 const countOf = ({ rest, next }: Loaded) => (next ? rest.length : Math.max(1, rest.length));
 
@@ -94,6 +111,11 @@ export function useArticles(view: View, query: string) {
   const stale = useRef(new Set<Slot>());
   /** Whether the search on the screen is asked for, from its first page on. */
   const isSearchLoading = useRef(false);
+  /** How often Rust told of new pictures. What was asked for before the last time may lack them. */
+  const told = useRef(0);
+  /** Counts up when the cards on the screen may lack pictures. */
+  const [lacking, setLacking] = useState(0);
+  const askPictures = useCallback(() => setLacking((count) => count + 1), []);
   /** The list on the screen, for work that ends after it changed. */
   const visible = useRef(source);
 
@@ -106,6 +128,7 @@ export function useArticles(view: View, query: string) {
   const replace = useCallback(
     async ({ slot: of, key, page }: Source, first: Promise<Loaded>) => {
       const request = ++newest.current[of];
+      const toldBefore = told.current;
       // Asked each time, because a page can still arrive meanwhile.
       const wanted = () => (shown.current[of]?.key === key ? shown.current[of].count : 0);
       try {
@@ -120,6 +143,7 @@ export function useArticles(view: View, query: string) {
         stale.current.delete(of);
         if (of === "search") isSearchLoading.current = false;
         patch(of, { ...empty, lists, key });
+        if (toldBefore !== told.current) askPictures();
         return true;
       } catch (error) {
         if (request !== newest.current[of]) return false;
@@ -131,7 +155,7 @@ export function useArticles(view: View, query: string) {
         throw error;
       }
     },
-    [patch],
+    [askPictures, patch],
   );
 
   /** Tells whether that is over: otherwise a newer request is on its way. */
@@ -172,6 +196,38 @@ export function useArticles(view: View, query: string) {
   useEffect(() => {
     if (hasNews.current) onNews();
   });
+
+  useEffect(
+    () =>
+      api.onPicturesChanged(() => {
+        told.current++;
+        askPictures();
+      }),
+    [api, askPictures],
+  );
+  const showPictures = useStable(() => {
+    const shownNow = state.lists;
+    const ids = shownNow ? [...shownNow.priority, ...shownNow.rest].map(({ id }) => id) : [];
+    if (!ids.length) return;
+    let isNewest = true;
+    api.pictures(ids).then(
+      (pictures) => {
+        if (!isNewest) return;
+        setStates((all) => {
+          const { lists: old } = all[slot];
+          const lists = old && withPictures(old, pictures);
+          return lists === old ? all : { ...all, [slot]: { ...all[slot], lists } };
+        });
+      },
+      // The next news asks again.
+      () => {},
+    );
+    return () => {
+      isNewest = false;
+    };
+  });
+  useEffect(() => (lacking ? showPictures() : undefined), [lacking, showPictures]);
+
   const isBlank = view === "search" && !query;
   const hasFailed = !isOwn && !isBlank && state.failed === source.key;
   /** The results of the search before stay meanwhile. That it had none says nothing about this one. */
@@ -219,6 +275,7 @@ export function useArticles(view: View, query: string) {
     // The results of the search before are about to go.
     if (!cursor || !isOwn || more === "loading") return;
     const request = newest.current[slot];
+    const toldBefore = told.current;
     patch(slot, { more: "loading" });
     try {
       const page = await source.page(cursor);
@@ -226,7 +283,9 @@ export function useArticles(view: View, query: string) {
       if (request !== newest.current[slot]) return;
       const longer = append(lists, page);
       shown.current[slot] = { key: source.key, count: countOf(longer), moment: shown.current[slot]?.moment ?? null };
-      patch(slot, { lists: longer, more: "idle" });
+      // Added to the cards of now, which may have got pictures meanwhile.
+      setStates((all) => ({ ...all, [slot]: { ...all[slot], lists: append(all[slot].lists ?? lists, page), more: "idle" } }));
+      if (toldBefore !== told.current) askPictures();
     } catch {
       if (request === newest.current[slot]) patch(slot, { more: "failed" });
     }

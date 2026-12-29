@@ -57,6 +57,8 @@ struct Reply {
     headers: String,
     body: Vec<u8>,
     how: How,
+    /// Whether it comes only after `Web::release`.
+    is_held: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -81,6 +83,7 @@ impl Reply {
             headers: String::new(),
             body: body.into(),
             how: How::Whole,
+            is_held: false,
         }
     }
 
@@ -98,6 +101,11 @@ impl Reply {
 
     fn how(self, how: How) -> Reply {
         Reply { how, ..self }
+    }
+
+    fn held(self) -> Reply {
+        let is_held = true;
+        Reply { is_held, ..self }
     }
 
     fn page(head: &str) -> Reply {
@@ -124,6 +132,8 @@ struct Served {
     /// By host and path.
     replies: HashMap<String, Reply>,
     is_offline: bool,
+    /// Whether replies that are held may go.
+    is_released: bool,
     /// How many requests came while it was offline.
     lost: usize,
     /// How long each answer takes.
@@ -137,6 +147,13 @@ struct Served {
     most: usize,
     /// Answers wait until so many have run at a time, but not for ever.
     wait_for: usize,
+}
+
+impl Served {
+    fn count(&self, start: &str) -> usize {
+        let asked = self.asked.iter();
+        asked.filter(|address| address.starts_with(start)).count()
+    }
 }
 
 impl Web {
@@ -154,9 +171,30 @@ impl Web {
     }
 
     fn count(&self, start: &str) -> usize {
-        let state = self.state();
-        let asked = state.asked.iter();
-        asked.filter(|address| address.starts_with(start)).count()
+        self.state().count(start)
+    }
+
+    fn release(&self) {
+        self.state().is_released = true;
+        self.changed.notify_waiters();
+    }
+
+    async fn until(&self, is_so: impl Fn(&Served) -> bool) {
+        loop {
+            let mut changed = pin!(self.changed.notified());
+            changed.as_mut().enable();
+            if is_so(&self.state()) {
+                return;
+            }
+            changed.await;
+        }
+    }
+
+    /// Until addresses with this start were asked for so often.
+    async fn until_asked(&self, start: &str, count: usize) {
+        let is_enough = self.until(|state| state.count(start) >= count);
+        let in_time = tokio::time::timeout(Duration::from_secs(20), is_enough).await;
+        assert!(in_time.is_ok(), "{start} was not asked");
     }
 
     async fn serve(self: Arc<Self>, listener: TcpListener) {
@@ -195,21 +233,11 @@ impl Web {
         };
         self.changed.notify_waiters();
         if waits {
-            let enough = async {
-                loop {
-                    let mut changed = std::pin::pin!(self.changed.notified());
-                    changed.as_mut().enable();
-                    let is_enough = {
-                        let state = self.state();
-                        state.most >= state.wait_for
-                    };
-                    if is_enough {
-                        return;
-                    }
-                    changed.await;
-                }
-            };
+            let enough = self.until(|state| state.most >= state.wait_for);
             let _ = tokio::time::timeout(Duration::from_secs(10), enough).await;
+        }
+        if reply.is_held {
+            self.until(|state| state.is_released).await;
         }
         let delay = self.state().delay;
         tokio::time::sleep(delay).await;
@@ -302,6 +330,7 @@ impl App {
         let pictures = Pictures {
             tools: Arc::new(tools),
             calls: Mutex::default(),
+            called: Notify::new(),
         };
         App {
             pictures,
@@ -331,6 +360,19 @@ impl App {
         let work = self.pictures.work(|| ());
         let done = tokio::time::timeout(Duration::from_secs(120), work).await;
         assert!(done.expect("it ends").is_ok());
+    }
+
+    /// Until so many feeds have one.
+    async fn until_icons(&self, count: usize) {
+        let start = Instant::now();
+        let icons = || {
+            let infos = self.store.feed_infos().unwrap();
+            infos.iter().filter(|info| info.icon.is_some()).count()
+        };
+        while icons() != count {
+            assert!(start.elapsed() < Duration::from_secs(20), "{count} icons");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 
     /// Follows `http://<host>/feed`.
@@ -631,6 +673,32 @@ async fn feeds_that_come_while_it_runs_get_their_icon_in_the_same_run() {
     assert!(work.await.is_ok());
     let late = late.lock().unwrap().unwrap();
     assert!(app.icon(late).is_some());
+}
+
+/// As in an import: its icon came by its host, and then the feed is read and names its site, for which the
+/// database forgets the icon.
+#[tokio::test]
+async fn an_icon_that_is_forgotten_while_it_runs_comes_back_in_the_same_run() {
+    let app = App::new().await;
+    let link = url("http://new.example/feed");
+    let feed = app.store.add_feed(&link, "", None).unwrap();
+    app.web.put("new.example/favicon.ico", logo(1));
+    // It keeps the run busy.
+    app.follow("slow.example");
+    app.web.put("slow.example/", Reply::body("").held());
+    let is_read = Mutex::new(false);
+    let work = app.pictures.work(|| {
+        if !std::mem::replace(&mut *is_read.lock().unwrap(), true) {
+            assert!(app.icon(feed).is_some());
+            let site = url("http://new.example/");
+            app.store.fill_feed(feed, "New", Some(&site)).unwrap();
+            assert!(app.icon(feed).is_none());
+            call(&app.pictures);
+            app.web.release();
+        }
+    });
+    assert!(work.await.is_ok());
+    assert!(app.icon(feed).is_some());
 }
 
 // Thumbnails
@@ -1113,13 +1181,15 @@ async fn offline_nothing_counts_as_a_failure() {
 }
 
 #[tokio::test]
-async fn a_dead_site_counts_as_soon_as_another_one_answers() {
+async fn a_dead_site_counts_when_others_answer_before_and_after() {
     let app = App::new().await;
     let dead = app.follow("dead.example");
     let alive = app.follow("alive.example");
     app.web
         .put("dead.example/", Reply::body("").how(How::HangUp));
     app.web.put("alive.example/favicon.ico", logo(1));
+    // The refresh before.
+    app.pace.heard_from_outside();
     app.work().await;
     assert!(app.icon(alive).is_some());
     assert!(!app.is_due(dead, DAY - SignedDuration::from_mins(1)));
@@ -1140,28 +1210,107 @@ async fn a_dead_site_that_is_alone_counts_the_second_time() {
     assert!(!app.is_due(dead, SignedDuration::from_hours(1)));
 }
 
+/// Until a run has heard what a site just said. With a shorter one a test would only show less.
+const A_MOMENT: Duration = Duration::from_millis(50);
+
+/// While "late" keeps the run busy.
+async fn until_early_are_silent(app: &App) {
+    app.web.until_asked("early", 3).await;
+    app.web.until_asked("late", 1).await;
+    tokio::time::sleep(A_MOMENT).await;
+}
+
+/// As after sleep: the sites that were asked just before must not wait a day for their next chance.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_network_that_comes_back_in_the_middle_costs_no_site_its_icon() {
+    let app = App::new().await;
+    app.follow_dead("early", 3);
+    app.follow("late.example");
+    app.web.put("late.example/", Reply::body("").held());
+    let back = async {
+        until_early_are_silent(&app).await;
+        app.web.release();
+    };
+    tokio::join!(app.work(), back);
+    assert_eq!(app.web.count("early"), 3);
+    assert_eq!(
+        app.store.icon_jobs(app.now()).unwrap().len(),
+        3,
+        "still due"
+    );
+}
+
+/// It was asked before there was a network, and somebody else answers before it is given up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_site_that_was_asked_offline_is_not_at_fault() {
+    let app = App::new().await;
+    let feed = app.follow("early.example");
+    let silent = Reply::body("").how(How::HangUp).held();
+    app.web.put("early.example/", silent);
+    let back = async {
+        app.web.until_asked("early", 1).await;
+        app.pace.heard_from_outside();
+        app.web.release();
+    };
+    tokio::join!(app.work(), back);
+    assert!(app.is_due(feed, SignedDuration::ZERO));
+}
+
+/// As when the refresh after sleep finds the network while the run from before still waits for somebody.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_after_the_network_came_back_asks_the_silent_ones_again() {
+    let app = App::new().await;
+    app.follow_dead("early", 3);
+    app.follow("late.example");
+    // It keeps the run busy.
+    app.web.put("late.example/", Reply::body("").held());
+    let back = async {
+        until_early_are_silent(&app).await;
+        for n in 0..3 {
+            app.web.put(&format!("early{n}.example/"), Reply::body(""));
+            let icon = format!("early{n}.example/favicon.ico");
+            app.web.put(&icon, logo(n));
+        }
+        app.pace.heard_from_outside();
+        app.work().await;
+        app.web.release();
+    };
+    tokio::join!(app.work(), back);
+    let feeds = app.store.feed_infos().unwrap();
+    let icons = feeds.iter().filter(|feed| feed.icon.is_some());
+    assert_eq!(icons.count(), 3);
+}
+
 #[test]
 fn whose_fault_a_silence_is() {
     let at = |seconds: i64| Timestamp::from_second(1_800_000_000 + seconds).unwrap();
-    let silent = |start, end| Unreached {
+    let silent = |start, end, known| Unreached {
         host: Host::of(&url("http://a.example/")),
         start: at(start),
         end: at(end),
+        known,
     };
-    let usual = silent(100, 130);
-    for (last_answer, expected) in [
-        (None, Fault::Ours),
-        (Some(at(39)), Fault::Ours),
-        (Some(at(40)), Fault::Unclear),
-        (Some(at(99)), Fault::Unclear),
-        (Some(at(100)), Fault::Host),
-        (Some(at(500)), Fault::Host),
+    for (known, last_answer, expected) in [
+        (None, None, Fault::Ours),
+        (Some(39), Some(39), Fault::Ours),
+        (Some(40), Some(40), Fault::Unclear),
+        (Some(99), Some(99), Fault::Unclear),
+        // Somebody answered before, and again meanwhile or afterwards.
+        (Some(40), Some(100), Fault::Host),
+        (Some(99), Some(500), Fault::Host),
+        // Not before: the network may have come back in between.
+        (None, Some(120), Fault::Ours),
+        (None, Some(131), Fault::Ours),
+        (Some(39), Some(131), Fault::Ours),
     ] {
-        assert_eq!(usual.fault(last_answer), expected, "{last_answer:?}");
+        let fault = silent(100, 130, known.map(at)).fault(last_answer.map(at));
+        assert_eq!(fault, expected, "{known:?} {last_answer:?}");
     }
     // The computer slept meanwhile, or its clock was set back.
-    assert_eq!(silent(100, 3_700).fault(Some(at(3_701))), Fault::Ours);
-    assert_eq!(silent(100, 50).fault(Some(at(120))), Fault::Ours);
+    let known = Some(at(99));
+    let after_sleep = silent(100, 3_700, known).fault(Some(at(3_701)));
+    assert_eq!(after_sleep, Fault::Ours);
+    assert_eq!(silent(100, 50, known).fault(known), Fault::Ours);
 }
 
 /// Otherwise the same would be loaded after each refresh, and never kept.
@@ -1631,9 +1780,7 @@ async fn a_picture_that_the_feed_names_meanwhile_becomes_the_icon() {
     app.web.put("cdn.example/new.png", logo(2));
     app.web.state().delay = Duration::from_millis(200);
     let change = async {
-        while app.web.count("cdn.example/old.png") == 0 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        app.web.until_asked("cdn.example/old.png", 1).await;
         app.store.set_offered_picture(feed, Some(&new)).unwrap();
         // As the app does after a refresh.
         call(&app.pictures);
@@ -1671,6 +1818,60 @@ async fn news_come_at_most_so_often_and_never_too_late() {
     // Without anything new, nobody is told.
     let quiet = app.pictures.work(|| panic!("no news"));
     assert!(quiet.await.is_ok());
+}
+
+#[tokio::test]
+async fn a_call_does_not_wait_until_news_may_be_told() {
+    let mut app = App::new().await;
+    // The test ends before that.
+    let tell = Duration::from_secs(600);
+    Arc::get_mut(&mut app.pictures.tools).unwrap().tell = tell;
+    app.pictures.calls().last_news = Some(Instant::now());
+    for n in 0..2 {
+        let host = format!("site{n}.example");
+        app.web.put(&format!("{host}/favicon.ico"), logo(n));
+    }
+    app.follow("site0.example");
+    let calls = async {
+        app.until_icons(1).await;
+        // Until the run has ended, and waits to tell of it.
+        tokio::time::sleep(A_MOMENT).await;
+        app.follow("site1.example");
+        app.work().await;
+        app.until_icons(2).await;
+    };
+    tokio::select! {
+        _ = app.pictures.work(|| ()) => panic!("there is news to tell"),
+        () = calls => {}
+    }
+}
+
+/// The pictures are there, so a list that is open has to hear of them.
+#[tokio::test]
+async fn news_are_told_when_the_run_ends_with_an_error() {
+    let mut app = App::new().await;
+    let tell = Duration::from_millis(500);
+    Arc::get_mut(&mut app.pictures.tools).unwrap().tell = tell;
+    let start = Instant::now();
+    app.pictures.calls().last_news = Some(start);
+    app.follow("news.example");
+    app.web.put("news.example/favicon.ico", logo(1));
+    app.follow("slow.example");
+    app.web.put("slow.example/", Reply::body("").held());
+    let breaks = async {
+        app.until_icons(1).await;
+        app.store.lose_picture_requests();
+        app.web.release();
+    };
+    let told = Mutex::new(vec![]);
+    let work = app
+        .pictures
+        .work(|| told.lock().unwrap().push(start.elapsed()));
+    let (result, ()) = tokio::join!(work, breaks);
+    assert!(result.is_err());
+    let told = told.into_inner().unwrap();
+    assert_eq!(told.len(), 1);
+    assert!(told[0] >= tell, "not more often than at other times");
 }
 
 #[tokio::test]

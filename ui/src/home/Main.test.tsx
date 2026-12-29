@@ -1,8 +1,8 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { createSampleApi } from "../api/sample";
 import { type LayoutProps, layouts } from "../layouts";
-import { manyArticles, openReader, press, ready, rows, selectedRow, setUpBrowser, showMain } from "./testing";
+import { manyArticles, openReader, pass, press, ready, rows, selectedRow, setUpBrowser, showMain } from "./testing";
 
 setUpBrowser();
 afterEach(() => {
@@ -52,15 +52,23 @@ describe.each(["one_list", "three_panes"])("in %s", (layout) => {
   });
 
   test("while reading, J shows the next article without opening the ones passed over", async () => {
+    vi.useFakeTimers();
     const base = createSampleApi();
     const openArticle = vi.fn(base.openArticle);
-    const { api, user } = showMain({ openArticle }, layout, base);
-    const cards = await ready(api);
-    await user.keyboard("{Enter}");
-    await screen.findByRole("heading", { name: cards[0]!.title });
-    await user.keyboard("jjj");
-    expect(await screen.findByRole("heading", { name: cards[3]!.title })).toBeVisible();
-    expect(new Set(openArticle.mock.calls.map(([id]) => id))).toEqual(new Set([cards[0]!.id, cards[3]!.id]));
+    showMain({ openArticle }, layout, base);
+    await pass(0);
+    const { priority } = await base.home(null);
+    fireEvent.click(selectedRow()!);
+    await pass(0);
+    expect(screen.getByRole("heading", { level: 1, name: priority[0]!.title })).toBeVisible();
+    for (let i = 0; i < 3; i++) {
+      press("j", 1);
+      await pass(100);
+    }
+    expect(openArticle).toHaveBeenCalledExactlyOnceWith(priority[0]!.id, true);
+    await pass(1_000);
+    expect(screen.getByRole("heading", { level: 1, name: priority[3]!.title })).toBeVisible();
+    expect(new Set(openArticle.mock.calls.map(([id]) => id))).toEqual(new Set([priority[0]!.id, priority[3]!.id]));
   });
 
   test("E marks done, selects the next item and offers undo", async () => {

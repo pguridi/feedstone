@@ -12,6 +12,8 @@ workspace = true
 [features]
 # Lets a test write the types of the blocks for the UI. Not used in the app.
 ts = ["dep:ts-rs"]
+# Lets a test of the app lead every name to its own server. Not used in the app.
+test-web = []
 
 [dependencies]
 dom_smoothie = "0.20"

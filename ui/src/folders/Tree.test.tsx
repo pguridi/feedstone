@@ -143,7 +143,7 @@ describe("the rows", () => {
       { type: "folder", id: "a", name: hostile, children: [] }, { type: "folder", id: "b", name: "  ", children: [] },
     ] });
     expect(outline().slice(0, 2)).toEqual([hostile, "Untitled"]);
-    expect(document.querySelector("nav img")).toBeNull();
+    expect(document.querySelector("nav img:not([data-icon])")).toBeNull();
     expect((await row(hostile)).querySelector("[dir=auto] .truncate")).toHaveTextContent("<img");
   });
 
@@ -601,4 +601,58 @@ test.each(languages)("in %s, every action has its text", async (language, texts)
   await user.keyboard("{Escape}");
   await user.click(optionsOf(await row("Databases")));
   for (const name of [own.new_inside, own.move_to, own.close_all, own.remove]) expect(item(name)).toBeVisible();
+});
+
+describe("the icons", () => {
+  const icon = (row: Element) => row.querySelector("[data-icon]");
+  const file = "a".repeat(64);
+
+  test("stand before each feed, where folders have their arrow, and are not heard", async () => {
+    await show();
+    for (const one of rows()) {
+      const isFolder = one.hasAttribute("aria-expanded");
+      expect(one.querySelector("[data-toggle]") !== null).toBe(isFolder);
+      expect(icon(one) !== null).toBe(!isFolder);
+      if (!isFolder) expect(one.firstElementChild).toContainElement(icon(one) as HTMLElement);
+    }
+    // It has no file.
+    const oficina = await row("Oficina Digital");
+    expect(icon(oficina)).toHaveAttribute("data-letter", "O");
+    expect(oficina).toHaveAccessibleName(/^Oficina Digital/);
+    expect(within(tree()).queryByRole("img")).toBeNull();
+  });
+
+  test("one that arrives shows, and nothing else changes", async () => {
+    let feeds = [sampleFeed("a", "Atlas"), sampleFeed("b", "Boats")];
+    const { api } = await show({ feeds: async () => feeds, folders: async () => [] });
+    const [atlas, boats] = rows();
+    expect(icon(atlas!)!.localName).toBe("span");
+    const before = [atlas!.className, atlas!.textContent, boats!.textContent];
+    feeds = [{ ...feeds[0]!, icon: file }, feeds[1]!];
+    await announce(api);
+    await waitFor(() => expect(icon(atlas!)!.localName).toBe("img"));
+    expect([atlas!.className, atlas!.textContent, boats!.textContent]).toEqual(before);
+  });
+
+  test("a feed without a title has the letter of the name that is shown", async () => {
+    await show({ feeds: async () => [sampleFeed("a", "", { site: "https://www.atlas.example/" })], folders: async () => [] });
+    expect(icon(rows()[0]!)).toHaveAttribute("data-letter", nameOf(rows()[0]!)[0]!.toUpperCase());
+  });
+
+  test("with 1,000 feeds no more is drawn than before", async () => {
+    await show(manyFeeds(1000));
+    await resize({ window: 600, row: 28 });
+    expect(rows().length).toBeLessThan(50);
+    expect(tree().querySelectorAll("[data-icon]")).toHaveLength(rows().length);
+  });
+
+  test("are larger on the Feeds screen", async () => {
+    const { user } = await show();
+    await user.click(goFeeds());
+    const wide = await screen.findByRole("tree", { name: "Your feeds" });
+    const icons = wide.querySelectorAll("[data-icon]");
+    expect(icons.length).toBeGreaterThan(5);
+    for (const one of icons) expect(one).toHaveClass("size-8");
+    for (const one of tree().querySelectorAll("[data-icon]")) expect(one).toHaveClass("size-4");
+  });
 });

@@ -2,6 +2,7 @@ import { act, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Comment } from "@/api";
+import { smallAddress } from "@/api/small";
 import i18n from "@/i18n";
 import { article, block, image, link, p, showReader, text } from "./testing";
 
@@ -235,4 +236,14 @@ test("a damaged comment costs no more than itself", async () => {
     expect(screen.queryByRole("heading", { level: 2 })).toBeNull();
     unmount();
   }
+});
+
+test("the box has the icon of its feed, not that of the page, and its name stays the same", async () => {
+  const [ofFeed, ofPage] = ["a".repeat(64), "b".repeat(64)];
+  showReader({ icon: ofPage, comment: comment({ icon: ofFeed }) });
+  const region = await box();
+  expect(region).toHaveAccessibleName("From Daring Fireball The feed’s own text, from daringfireball.net");
+  const own = region.querySelector("img[data-icon]")!;
+  expect(own).toHaveAttribute("src", smallAddress(ofFeed));
+  expect(document.querySelector("header img[data-icon]")).toHaveAttribute("src", smallAddress(ofPage));
 });

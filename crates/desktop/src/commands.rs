@@ -11,12 +11,12 @@ use tauri::{AppHandle, Runtime, State};
 
 use crate::{
     api::{
-        ArticleView, Catalogue, DoneAll, ErrorCode, ExportReport, FeedInfo, Home, ImportReport,
-        ListId, ListPage, LookEntry, Page, Podcast, Replaced, Replacement, SearchPage, TreeNode,
-        Unread, UpdateError, UpdateInfo,
+        ArticleView, CardPictures, Catalogue, DoneAll, ErrorCode, ExportReport, FeedInfo, Home,
+        ImportReport, ListId, ListPage, LookEntry, Page, Podcast, Replaced, Replacement,
+        SearchPage, TreeNode, Unread, UpdateError, UpdateInfo,
     },
     backend::{Connection, backend, local_day, parse_id, parse_list, parse_optional_id},
-    changes,
+    changes::{self, News},
     login::AtLogin,
     media, tray,
     updates::Updates,
@@ -33,7 +33,7 @@ pub fn home<R: Runtime>(app: AppHandle<R>, cursor: Option<String>) -> Answer<Hom
     let now = Timestamp::now();
     if cursor.is_none() && !window::is_shown(&app) {
         // The UI loads it again when the window is shown.
-        changes::tell(&app);
+        changes::tell(&app, News::Articles);
         return Ok(backend.store.look_at_home(local_day(now))?.into());
     }
     Ok(backend.store.home(now, local_day(now), cursor)?.into())
@@ -108,7 +108,7 @@ pub fn remove_feed<R: Runtime>(app: AppHandle<R>, id: String) -> Answer<()> {
 
 #[tauri::command(async)]
 pub fn restore_feed<R: Runtime>(app: AppHandle<R>, id: String) -> Answer<()> {
-    backend(&app)?.change_feed(&id, Store::restore_feed)
+    backend(&app)?.restore_feed(&id)
 }
 
 #[tauri::command(async)]
@@ -134,11 +134,17 @@ pub fn settings<R: Runtime>(app: AppHandle<R>) -> Answer<Settings> {
 #[tauri::command(async)]
 pub fn save_settings<R: Runtime>(app: AppHandle<R>, settings: Settings) -> Answer<Settings> {
     let backend = backend(&app)?;
-    let before = backend.store.settings()?.interval;
+    let before = backend.store.settings()?;
     let settings = backend.store.save_settings(&settings)?;
-    if settings.interval != before {
+    if settings.interval != before.interval {
         // Each feed says how often it is checked.
         backend.changed();
+    }
+    if settings.list_pictures != before.list_pictures {
+        backend.pictures_changed();
+        if settings.list_pictures {
+            backend.fetch_pictures();
+        }
     }
     crate::apply(&app, &settings);
     Ok(settings)
@@ -367,6 +373,17 @@ pub fn articles_in<R: Runtime>(
 ) -> Answer<ListPage> {
     let (list, cursor) = (parse_list(&list)?, parse_cursor(cursor)?);
     Ok(backend(&app)?.store.articles_in(list, cursor)?.into())
+}
+
+/// What these cards show now, without loading a list again. An ID that names none is left out.
+#[tauri::command(async)]
+pub fn pictures<R: Runtime>(
+    app: AppHandle<R>,
+    article_ids: Vec<String>,
+) -> Answer<Vec<CardPictures>> {
+    let ids: Vec<_> = article_ids.iter().flat_map(|id| parse_id(id)).collect();
+    let cards = backend(&app)?.store.card_pictures(&ids)?;
+    Ok(cards.into_iter().map(CardPictures::from).collect())
 }
 
 #[tauri::command(async)]

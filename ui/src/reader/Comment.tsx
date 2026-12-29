@@ -3,6 +3,7 @@ import { type FocusEvent, memo, type MouseEvent, useCallback, useId, useLayoutEf
 import { flushSync } from "react-dom";
 import { Trans, useTranslation } from "react-i18next";
 import type { Comment as FeedComment } from "@/api";
+import { SiteIcon } from "@/components/SiteIcon";
 import { Button } from "@/components/ui/button";
 import { Blocks, spaced } from "./blocks/Blocks";
 import { ArticleContext, useArticle } from "./blocks/context";
@@ -21,7 +22,7 @@ const FADE = 64;
  * What a feed says itself about the page of another site, which follows. The label is the app's, and
  * nothing of the feed can leave the frame below it. The feed chose its name, but not its host.
  */
-export const Comment = memo(function Comment({ comment: { feed, host, language, blocks } }: { comment: FeedComment }) {
+export const Comment = memo(function Comment({ comment: { feed, host, language, blocks, icon } }: { comment: FeedComment }) {
   const { t } = useTranslation();
   const labelId = useId();
   const textId = useId();
@@ -86,8 +87,9 @@ export const Comment = memo(function Comment({ comment: { feed, host, language, 
 
   return (
     <section ref={box} aria-labelledby={labelId} className="mb-[2.2em] overflow-clip rounded-xl border">
-      <OwnWords className="border-b bg-muted px-5 py-3 font-sans text-[13px] leading-normal">
-        <h2 id={labelId}>
+      <OwnWords className="flex gap-3 border-b bg-muted px-5 py-3 font-sans text-[13px] leading-normal">
+        <SiteIcon file={icon} name={feed} size={32} />
+        <h2 id={labelId} className="min-w-0 flex-1">
           <span className="line-clamp-2 font-semibold">
             <Trans i18nKey="reader.comment.from" components={{ source: <bdi>{feed}</bdi> }} />
           </span>{" "}
