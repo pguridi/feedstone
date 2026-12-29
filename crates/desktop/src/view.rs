@@ -273,8 +273,10 @@ impl From<ArticleSummary> for Card {
             read: article.read,
             saved: article.saved,
             done: article.done,
-            reason: article.reason.map(|reason| match reason {
-                home::Reason::ImportantFeed => Reason::ImportantFeed,
+            reason: article.reason.and_then(|reason| match reason {
+                home::Reason::ImportantFeed => Some(Reason::ImportantFeed),
+                // Nobody can choose topics yet.
+                home::Reason::Topic(_) => None,
             }),
             feeds: article.feeds.iter().map(Uuid::to_string).collect(),
             icon: article.icon.map(file_name),
@@ -462,6 +464,9 @@ mod tests {
             last_error: Some(FeedError::Network),
             stopped: None,
             icon: None,
+            topics: vec![],
+            topic_choice: store::FeedTopic::Automatic,
+            lost_topics: false,
         }
     }
 
@@ -692,6 +697,7 @@ mod tests {
                 discussion: Some(url("https://talk.example/1")),
                 points: Some(7),
             }],
+            topics: vec![],
             audio: Some(Audio {
                 url: url("https://cdn.example/1.mp3?token=secret"),
                 seconds: Some(3_723),
