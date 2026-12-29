@@ -113,3 +113,39 @@ test("whoever stops the script stops the command", options, async () => {
   assert.equal(await stopped.code, 143);
   assert.ok(!isAlive(Number(readFileSync(at("pid"), "utf8"))));
 });
+
+test("the hook points to the script when an agent starts heavy work without it", options, () => {
+  const hook = fileURLToPath(new URL("../.claude/hooks/queue.mjs", import.meta.url));
+  const stops = (command) => {
+    const { status, stderr } = spawnSync("node", [hook], { input: JSON.stringify({ tool_input: { command } }) });
+    assert.equal(stderr.includes("scripts/queue.sh cargo"), status === 2, `${stderr}`);
+    return status === 2;
+  };
+  for (const command of [
+    "cargo test -p feedstone-core",
+    "cd ui && cargo clippy --all-targets -- -D warnings",
+    "CARGO_BUILD_JOBS=4 rtk cargo nextest run",
+    "cargo +stable --locked build",
+    "cargo-nextest nextest run",
+    "echo 'x'; (time /opt/homebrew/bin/cargo build)",
+    "git commit -F - <<'EOF'\nbuild\nEOF\ncargo test",
+    "scripts/queue.sh cargo fmt; cargo test",
+  ]) {
+    assert.ok(stops(command), command);
+  }
+  for (const command of [
+    "scripts/queue.sh cargo test -p feedstone-core",
+    "scripts/queue.sh --small cargo nextest run --test pipeline",
+    "cargo fmt --check && cargo tree",
+    "cargo test --help",
+    "cargo nextest list | wc -l",
+    "cargo test -p feedstone-core -- --list",
+    "cargo nextest replay --no-pager",
+    "git commit -m 'ci: cargo test; cargo build'",
+    "git commit -F - <<'EOF'\ncargo test is out\nEOF",
+    "grep -rn cargo test docs",
+    "cargo run -p feedstone-core --example read -- https://a.example",
+  ]) {
+    assert.ok(!stops(command), command);
+  }
+});
