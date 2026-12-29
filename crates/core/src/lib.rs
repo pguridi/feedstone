@@ -17,3 +17,6 @@ pub mod settings;
 pub mod sources;
 pub mod store;
 pub mod suggest;
+#[cfg(test)]
+#[path = "../tests/it/common/folder.rs"]
+mod test_folder;

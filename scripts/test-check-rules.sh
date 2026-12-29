@@ -302,6 +302,23 @@ rejects "a folder of tests that never runs" crates/core/tests/it/store/mod.rs <<
 #[test]
 fn never_runs() {}
 EOT
+# Tests clean up after themselves.
+rejects "a temporary folder made by a test" crates/core/tests/common/x.rs <<'EOT'
+let folder = std::env::temp_dir().join("feedstone");
+EOT
+rejects "a temporary folder made by a test inside a crate" crates/desktop/src/x.rs <<'EOT'
+let folder = env::temp_dir();
+EOT
+rejects "a temporary folder made by a test of a script" scripts/x.test.mjs <<'EOT'
+const folder = mkdtempSync(join(tmpdir(), "feedstone-"));
+EOT
+rejects "a temporary folder made without the helper" crates/desktop/tests/it/x.rs <<'EOT'
+let folder = tempfile::tempdir().unwrap();
+EOT
+accepts "the helper of the tests" crates/core/tests/it/common/folder.rs <<'EOT'
+let folder = tempfile::tempdir().unwrap();
+EOT
+
 root="$(clean_tree)"
 mkdir -p "$root/crates/core/tests/it"
 echo 'mod store;' > "$root/crates/core/tests/it/main.rs"

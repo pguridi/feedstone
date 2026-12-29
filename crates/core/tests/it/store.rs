@@ -1692,7 +1692,7 @@ fn only_the_owner_can_read_the_database() {
     let t = TestStore::new();
     t.feed("a");
     let modes = || {
-        let files = fs::read_dir(&t.folder).unwrap();
+        let files = fs::read_dir(&*t.folder).unwrap();
         let mode = |file: fs::DirEntry| file.metadata().unwrap().permissions().mode() & 0o777;
         files.map(|file| mode(file.unwrap())).collect::<Vec<_>>()
     };

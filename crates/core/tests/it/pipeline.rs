@@ -1,8 +1,6 @@
 //! The whole path, against a local server and a real SQLite file.
 
 use std::collections::HashSet;
-use std::fs;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use feedstone_core::blocks::{Block, BlockKind, Inline, plain_text};
@@ -23,6 +21,8 @@ use uuid::Uuid;
 use wiremock::matchers::{header, headers, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+use crate::common::TestFolder;
+
 const EXCERPT: &str = "The harbour light is back.";
 const MINUTE: i64 = 60;
 const HOUR: i64 = 60 * MINUTE;
@@ -32,14 +32,13 @@ struct Site {
     server: MockServer,
     fetcher: Fetcher,
     store: Store,
-    folder: PathBuf,
+    folder: TestFolder,
 }
 
 impl Site {
     async fn new() -> Site {
         let server = MockServer::start().await;
-        let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
-        fs::create_dir(&folder).unwrap();
+        let folder = TestFolder::new();
         Site {
             fetcher: allowing(&[&server]),
             store: Store::open(&folder.join("test.db")).unwrap(),
@@ -136,12 +135,6 @@ impl Site {
     fn assert_keeps_excerpt(&self, article: Uuid) {
         assert_eq!(self.text(article), EXCERPT);
         assert_eq!(self.article(article).content_source, ContentSource::Feed);
-    }
-}
-
-impl Drop for Site {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.folder);
     }
 }
 

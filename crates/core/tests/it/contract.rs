@@ -2,11 +2,10 @@
 //! keeps for each feed.
 
 use std::collections::HashSet;
-use std::fs;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::common::{self, TestStore, item, url};
+use crate::common::{self, TestFolder, TestStore, item, url};
 use feedstone_core::blocks::{Block, BlockKind, Inline, plain_text};
 use feedstone_core::extract::metadata::Origin;
 use feedstone_core::fetch::{Fetcher, Response};
@@ -83,10 +82,9 @@ const VERSION_7: [&str; 7] = [
     include_str!("../../src/store/sql/007_missing_pictures.sql"),
 ];
 
-/// Opens a database of version 7 that has the same data as `t`, in a folder inside its folder.
+/// Opens a database of version 7 that has the same data as `t`.
 fn from_version_7(t: &TestStore) -> TestStore {
-    let folder = t.folder.join("old");
-    fs::create_dir(&folder).unwrap();
+    let folder = TestFolder::new();
     let path = folder.join("test.db");
     let old = Connection::open(&path).unwrap();
     for migration in VERSION_7 {
@@ -110,7 +108,7 @@ fn from_version_7(t: &TestStore) -> TestStore {
     }
     drop(old);
     let store = Store::open(&path).unwrap();
-    TestStore { folder, store }
+    TestStore { store, folder }
 }
 
 #[test]

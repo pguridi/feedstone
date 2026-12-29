@@ -3,7 +3,6 @@
 use jiff::{SignedDuration, Timestamp};
 use std::fs;
 use std::ops::Range;
-use std::path::PathBuf;
 use std::sync::LazyLock;
 
 use feedstone_core::blocks::{Block, BlockKind, Inline, plain_text};
@@ -18,10 +17,13 @@ use rusqlite::Connection;
 use url::Url;
 use uuid::Uuid;
 
+mod folder;
+pub use folder::TestFolder;
+
 /// A store in its own folder, which is removed afterwards.
 pub struct TestStore {
-    pub folder: PathBuf,
     pub store: Store,
+    pub folder: TestFolder,
 }
 
 /// The file of a store that was just made. Each test starts with a copy, because Windows is slow at
@@ -39,14 +41,13 @@ impl TestStore {
     }
 
     fn with(file: Option<&[u8]>) -> Self {
-        let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
-        fs::create_dir(&folder).unwrap();
+        let folder = TestFolder::new();
         let path = folder.join("test.db");
         if let Some(file) = file {
             fs::write(&path, file).unwrap();
         }
         let store = Store::open(&path).unwrap();
-        TestStore { folder, store }
+        TestStore { store, folder }
     }
 
     /// The whole database, also what is only in its journal yet.
@@ -367,13 +368,6 @@ pub const BACK_TO_VERSION_4: &str = concat!(
     ALTER TABLE article_content DROP COLUMN lacks_pictures;
     PRAGMA user_version = 4;"
 );
-
-impl Drop for TestStore {
-    fn drop(&mut self) {
-        // Windows refuses while the database is open; the system cleans up its temporary folder.
-        let _ = fs::remove_dir_all(&self.folder);
-    }
-}
 
 pub fn is_not_found<T: std::fmt::Debug>(result: Result<T, StoreError>) {
     assert!(matches!(result, Err(StoreError::NotFound)), "{result:?}");

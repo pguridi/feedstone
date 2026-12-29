@@ -53,6 +53,7 @@ whatlang = "0.18"
 cpu-time = "1.0"
 # Lets a test count the steps of SQLite, which do not depend on how busy the computer is.
 rusqlite = { version = "0.44", default-features = false, features = ["hooks"] }
+tempfile = "3"
 tokio = { version = "1", features = ["io-util"] }
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 wiremock = "0.6"

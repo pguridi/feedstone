@@ -15,16 +15,14 @@ use feedstone_core::fetch::Fetcher;
 use feedstone_core::pipeline::{Pace, load_full, subscribe};
 use feedstone_core::store::Store;
 use url::Url;
-use uuid::Uuid;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let link = std::env::args().nth(1).ok_or("usage: read <link>")?;
-    let folder = std::env::temp_dir().join(format!("feedstone-read-{}", Uuid::now_v7()));
-    std::fs::create_dir(&folder)?;
-    let result = read(&Url::parse(&link)?, &Store::open(&folder.join("read.db"))?).await;
-    std::fs::remove_dir_all(&folder)?;
-    result
+    // Goes also after an error.
+    let folder = tempfile::tempdir()?;
+    let store = Store::open(&folder.path().join("read.db"))?;
+    read(&Url::parse(&link)?, &store).await
 }
 
 async fn read(link: &Url, store: &Store) -> Result<(), Box<dyn Error>> {

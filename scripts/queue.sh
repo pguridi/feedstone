@@ -5,6 +5,9 @@
 # --small  For a single test file: another lane, also one at a time, with two jobs.
 # --limit  How long the command may run once it has its turn, 1800 seconds by default. Then it and all
 #          that it started are ended, and the exit code is 124. Otherwise it is that of the command.
+#
+# The command gets a temporary folder of its own, which goes with all that is left in it, also when a test
+# was killed and could not clean up. If nothing here was left to do that, the next run does.
 set -u
 
 lane=heavy limit=1800
@@ -52,6 +55,11 @@ done
 echo "$* (in $PWD, since $(date +%H:%M))" > "$folder/$lane.txt"
 [ "$wait" = 0 ] || echo "queue: it is our turn" >&2
 
+# Only one run at a time has this lane, and so this folder.
+export TMPDIR="$folder/$lane.tmp"
+rm -rf "${folder:?}/$lane.tmp"
+mkdir "$TMPDIR" || exit 1
+
 # Each job is a process group of its own, which can be ended as a whole.
 set -m
 "$@" < /dev/null 9>&- &
@@ -60,10 +68,11 @@ is_there() { kill -0 -- "-$group" 2> /dev/null; }
 end() {
   kill -TERM -- "-$group" 2> /dev/null
   for _ in $(seq 50); do
-    is_there || return
+    is_there || break
     sleep 0.1
   done
   kill -KILL -- "-$group" 2> /dev/null
+  rm -rf "${folder:?}/$lane.tmp"
 }
 # Ends the command at its limit, and also when somebody killed this script.
 watch() {

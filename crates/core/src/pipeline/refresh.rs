@@ -1350,16 +1350,14 @@ mod tests {
 
     #[test]
     fn news_come_3_seconds_apart_if_nothing_else_is_said() {
-        let (refresher, folder) = refresher([].into());
+        let (_folder, refresher) = refresher([].into());
         assert_eq!(refresher.tell, Duration::from_secs(3));
-        drop(refresher);
-        let _ = std::fs::remove_dir_all(folder);
     }
 
     /// Or a server that is down would be asked again and again after each sleep.
     #[test]
     fn failures_count_as_one_for_5_minutes_after_the_first() {
-        let (refresher, folder) = refresher([].into());
+        let (_folder, refresher) = refresher([].into());
         let store = refresher.store.clone();
         let feed = store.add_feed(&"https://a.example/".parse().unwrap(), "", None);
         let feed = feed.unwrap();
@@ -1384,14 +1382,12 @@ mod tests {
             assert_eq!(failures, if is_same { 1 } else { 2 }, "{ago}");
             assert_eq!(failed[&feed], first, "the time does not move on");
         }
-        drop((refresher, store));
-        let _ = std::fs::remove_dir_all(folder);
     }
 
     /// Somebody else can change it while the other probes are asked.
     #[test]
     fn only_the_failure_of_a_probe_is_taken_back() {
-        let (refresher, folder) = refresher([].into());
+        let (_folder, refresher) = refresher([].into());
         let store = refresher.store.clone();
         let feed = store.add_feed(&"https://a.example/".parse().unwrap(), "", None);
         let feed = feed.unwrap();
@@ -1416,13 +1412,11 @@ mod tests {
             let expected = if is_ours { &before } else { &now };
             assert_eq!(store.fetch_state(feed).unwrap(), *expected);
         }
-        drop((refresher, store));
-        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]
     fn a_feed_is_a_witness_for_an_hour() {
-        let (refresher, folder) = refresher([].into());
+        let (_folder, refresher) = refresher([].into());
         let store = refresher.store.clone();
         let link = |name: &str| -> Url { format!("https://{name}.example/").parse().unwrap() };
         let (dead, now) = (link("dead"), Timestamp::now());
@@ -1452,13 +1446,11 @@ mod tests {
             let state = store.fetch_state(feed).unwrap();
             assert_eq!(state.failing.days, days, "{name} {minutes}");
         }
-        drop((refresher, store));
-        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[tokio::test]
     async fn the_witness_is_the_feed_that_was_asked_longest_ago() {
-        let (refresher, folder) = refresher([].into());
+        let (_folder, refresher) = refresher([].into());
         let store = refresher.store.clone();
         let add = |link: &str, state: FetchState| {
             let link: Url = link.parse().unwrap();
@@ -1510,15 +1502,13 @@ mod tests {
         assert_eq!(ask(b, later(101)), Some(c));
         assert_eq!(ask(c, later(102)), Some(a));
         assert_eq!(ask(a, later(103)), None);
-        drop((refresher, store));
-        let _ = std::fs::remove_dir_all(folder);
     }
 
     /// The computer slept for a while, and has no network when it wakes up. Each request fails here before
     /// anything is sent.
     #[tokio::test]
     async fn a_witness_from_before_does_not_count_a_failure_without_a_network() {
-        let (refresher, folder) = refresher([].into());
+        let (_folder, refresher) = refresher([].into());
         let fetcher = Fetcher::new([].into()).https_only(Duration::ZERO);
         let refresher = Refresher {
             fetcher: Arc::new(fetcher),
@@ -1536,14 +1526,12 @@ mod tests {
         let state = store.fetch_state(feed).unwrap();
         assert!(is_unreached(state.last_error), "{:?}", state.last_error);
         assert_eq!(state.failing, Failing::default());
-        drop((refresher, store));
-        let _ = std::fs::remove_dir_all(folder);
     }
 
     /// No task begins, because the test never waits, so nothing is asked.
     #[tokio::test]
     async fn a_line_is_50_feeds_that_work_and_36_others_and_2_of_a_host() {
-        let (refresher, folder) = refresher([].into());
+        let (_folder, refresher) = refresher([].into());
         let feeds = |kind, count: usize, on_host: usize| {
             let feed = move |n| Next {
                 feed: Feed {
@@ -1582,15 +1570,13 @@ mod tests {
             let unsure = kinds.filter(|kind| *kind == Kind::Unsure).count();
             assert_eq!((count - unsure, unsure), expected, "{working}");
         }
-        drop(refresher);
-        let _ = std::fs::remove_dir_all(folder);
     }
 
     /// Slow feeds that are due again before all had a turn: the refresh still gets to the others, and
     /// ends.
     #[test]
     fn feeds_that_are_due_again_keep_no_refresh_from_ending() {
-        let (refresher, folder) = refresher([].into());
+        let (_folder, refresher) = refresher([].into());
         let store = refresher.store.clone();
         let add = |link: &str| store.add_feed(&link.parse().unwrap(), "", None).unwrap();
         let (slow, new) = (add("https://slow.example/"), add("https://new.example/"));
@@ -1618,8 +1604,5 @@ mod tests {
             asks.last.insert(new, Asked { at: asked, time });
             assert!(next(&asks).is_empty(), "each had a turn");
         }
-        drop(refresher);
-        drop(store);
-        let _ = std::fs::remove_dir_all(folder);
     }
 }

@@ -218,7 +218,6 @@ impl Backend {
 mod tests {
     use std::{
         collections::HashSet,
-        path::PathBuf,
         sync::atomic::{AtomicUsize, Ordering},
     };
 
@@ -227,6 +226,7 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
 
     use super::*;
+    use crate::test_folder::Folder;
 
     const FEED: &str = "<rss version=\"2.0\"><channel><title>Pier</title>
         <item><title>One</title><link>https://pier.example/1?key=2</link>
@@ -242,7 +242,7 @@ mod tests {
         server: MockServer,
         refresher: Refresher,
         looks: Looks<&'static str, Vec<LookEntry>>,
-        folder: PathBuf,
+        _folder: Folder,
     }
 
     impl Site {
@@ -250,10 +250,9 @@ mod tests {
             let server = MockServer::builder().start().await;
             Mock::given(any()).respond_with(answer).mount(&server).await;
             let place = ("127.0.0.1".to_owned(), server.address().port());
-            let folder = std::env::temp_dir().join(format!("feedstone-{}", Uuid::now_v7()));
-            std::fs::create_dir(&folder).unwrap();
+            let folder = Folder::new();
             let refresher = Refresher::new(
-                Arc::new(Store::open(&folder.join("feedstone.db")).unwrap()),
+                Arc::new(Store::open(&folder.0.join("feedstone.db")).unwrap()),
                 Arc::new(Fetcher::new(HashSet::from([place]))),
                 Arc::new(Sources::built_in()),
                 Arc::new(Pace::new()),
@@ -262,7 +261,7 @@ mod tests {
                 server,
                 refresher,
                 looks: Looks::default(),
-                folder,
+                _folder: folder,
             }
         }
 
@@ -284,12 +283,6 @@ mod tests {
                 clicks.spawn(async move { site.look("a").await });
             }
             clicks.join_all().await
-        }
-    }
-
-    impl Drop for Site {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.folder);
         }
     }
 
