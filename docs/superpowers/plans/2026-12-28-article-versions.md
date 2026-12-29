@@ -504,7 +504,13 @@ What differs from the mockup and the texts above, and what was found:
 - Rows of code that changed one after the other are one change.
 - **After an old version was opened, the reader asks for the article again.** Rust announces nothing then, and "See what changed" would go on comparing with the version from before.
 - **A saved text of a page is never called "the text from the feed"** when its page fails later: Rust answers `Missing::Update` for it.
-- Not done: a key for the next change. From a change, Shift+Tab leads back to the buttons.
+
+After the review of Tasks 5 and 6:
+
+- **Nothing happens to an article while an old version or a comparison is in its place.** S, E and O do nothing, the menu of commands shows them as not possible, and the toolbar has no Save, Open original and Done, also not in a comparison. The reader tells `useSelection` (`otherText`), and the commands ask there. What does not change the article goes on: J and K go to another one, Enter gives the focus to the reader, Z takes back what was done before, and "Mark all as done" is about the list.
+- **N goes to the next change, Shift+N to the previous one.** Both are commands, so that the menu shows them.
+- The scroll padding is measured, because the bar can have three rows. The buttons of the toolbar take a second row where there is no room.
+- An open menu loads its list again when the article changes. When the line is gone or stands elsewhere, the focus goes to the reader.
 
 ### Task 7: The whole app
 
@@ -535,6 +541,7 @@ Proposed to the coordinator as a separate text, not approved yet: one row for th
 
 ## Known, and left as it is
 
+- **One paragraph of 5 MB takes more than 14 seconds to show,** in a comparison, an old version and a normal article alike. 800,000 characters take about 2 seconds.
 - **A wrong clock can mix up the old and the new owner**, because `new_owner_at` is a time. With a clock that was ahead, a saved text is not corrected until that date has passed, or a new owner is not noticed. The saved text then stays as a version.
 - **If the saved text was stored while the clock was ahead**, newer texts do not wait and nobody is told until that date has passed. After unsaving, the old text stays until the site changes the entry again. Nothing is lost.
 - **A saved article that already shows a login page, from before the first page was checked, goes on showing it** until it is no longer saved and its page is loaded again.

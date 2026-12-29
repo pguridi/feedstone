@@ -8,7 +8,7 @@ export function shortcutLabel(shortcut: Shortcut): string {
   const mac = isMac();
   const names: Record<string, string> = {
     escape: "Esc", arrowup: "↑", arrowdown: "↓",
-    ...(mac ? { mod: "⌘", alt: "⌥", enter: "↵" } : { mod: "Ctrl", alt: "Alt", enter: "Enter" }),
+    ...(mac ? { mod: "⌘", alt: "⌥", shift: "⇧", enter: "↵" } : { mod: "Ctrl", alt: "Alt", shift: "Shift", enter: "Enter" }),
   };
   return shortcut
     .split("+")

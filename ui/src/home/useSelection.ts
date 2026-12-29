@@ -8,6 +8,13 @@ const SETTLE = 150;
 /** Marks the lists in the page, to know whether the focus is in one. */
 export const LIST = "data-article-list";
 
+/** What the reader shows in the place of the open article: an old version of it, or what changed. */
+export type OtherText = {
+  /** Whether there is a change after the current one, or before it. */
+  canStep(by: 1 | -1): boolean;
+  step(by: 1 | -1): void;
+};
+
 /**
  * The one current article: it is highlighted, has the focus, and is what every key acts on. An
  * open article is always the current one. Each list remembers its own, until another search or
@@ -18,6 +25,7 @@ export function useSelection({ slot, key, priority, rest, refreshed, markRead }:
   const [places, setPlaces] = useState<{ [slot in Articles["slot"]]?: { key: string; card: Card; index: number } }>({});
   /** What the reader shows. While J is held, it stays behind the current article. */
   const [openId, setOpenId] = useState<string | null>(null);
+  const [otherText, setOtherText] = useState<OtherText | null>(null);
   /** An article that comes back and should then be the current one. */
   const [awaited, setAwaited] = useState<string | null>(null);
   const [focus, setFocus] = useState<{ on: "list" | "reader" | "field" }>({ on: "list" });
@@ -79,6 +87,9 @@ export function useSelection({ slot, key, priority, rest, refreshed, markRead }:
     selectedId: current?.id ?? null,
     /** The article that the reader shows. */
     openId,
+    /** While there is one, nothing may happen to the article: the user does not see it. */
+    otherText,
+    setOtherText,
     /** Where the focus should go. Each request is a new object. */
     focus,
     current,

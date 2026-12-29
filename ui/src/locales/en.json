@@ -136,6 +136,8 @@
       "undo": "Undo",
       "save": "Save or remove from saved",
       "original": "Open original page",
+      "next_change": "Next change",
+      "previous_change": "Previous change",
       "show_more": "Show more in Priority",
       "refresh": "Check for new articles",
       "play_pause": "Play or pause",

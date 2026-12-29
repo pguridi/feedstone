@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import type { ArticleView, ErrorCode } from "@/api";
 import { useApi } from "@/api/context";
 import { Button } from "@/components/ui/button";
+import type { OtherText } from "@/home/useSelection";
 import { useSettings } from "@/settings/context";
 import { surfaceStyle } from "./appearance";
 import { Article } from "./Article";
@@ -24,6 +25,8 @@ type Props = {
   actions?: ReactNode;
   /** Shows Back. Left out where the list stays visible. */
   onBack?: () => void;
+  /** Hears of another text in the place of the article, and gets null when that is gone. */
+  onOtherText?: (other: OtherText | null) => void;
 };
 
 type Result = { id: string; article?: ArticleView; error?: ErrorCode };
@@ -38,7 +41,7 @@ function isSame(a: Result, b: Result) {
 }
 
 /** One article with its toolbar. It fills its parent and scrolls by itself. */
-export function Reader({ articleId, actions, onBack }: Props) {
+export function Reader({ articleId, actions, onBack, onOtherText }: Props) {
   const { t } = useTranslation();
   const api = useApi();
   const { reading, readingFailed, change } = useSettings();
@@ -103,9 +106,19 @@ export function Reader({ articleId, actions, onBack }: Props) {
   const error = result?.error;
   const openFailed = failedIn === articleId;
   const shownId = article && articleId;
-  const { view, failed: versionFailed, actions: versions, step } = useVersions(articleId, result?.article, surface, edge, () => renew.current());
+  const { view, failed: versionFailed, actions: versions } = useVersions(articleId, result?.article, surface, edge, () => renew.current(), onOtherText);
   const viewId = `${titleId}-view`;
   const versionId = `${titleId}-version`;
+
+  // A focused link stays clear of the toolbar, which has more rows in a narrow window and with a version open.
+  useLayoutEffect(() => {
+    const [scroller, bar] = [surface.current!, toolbar.current!];
+    const observer = new ResizeObserver(() => {
+      scroller.style.scrollPaddingTop = `${bar.offsetHeight + 8}px`;
+    });
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, []);
 
   // Before it is painted, or a scroll made right after could be undone.
   useLayoutEffect(() => {
@@ -175,9 +188,9 @@ export function Reader({ articleId, actions, onBack }: Props) {
       aria-labelledby={article && (!view ? titleId : view.kind === "old" ? `${viewId} ${versionId}` : viewId)}
       style={reading && surfaceStyle(reading)}
       // With `dark`, its shared components use their dark variants too. The scroll padding keeps a
-      // focused link clear of the toolbar and of its address. `keepPlace` replaces overflow-anchor,
-      // which WebKit may lack. The bar of a version has up to two rows.
-      className={cn(reading?.background === "night" && "dark", view ? "scroll-pt-36" : "scroll-pt-14", "group/reader relative flex h-full min-w-0 flex-col scroll-pb-12 overflow-y-auto bg-background [overflow-anchor:none] text-foreground outline-none")}
+      // focused link clear of its address, as the one above does of the toolbar. `keepPlace` replaces
+      // overflow-anchor, which WebKit may lack.
+      className={cn(reading?.background === "night" && "dark", "group/reader relative flex h-full min-w-0 flex-col scroll-pb-12 overflow-y-auto bg-background [overflow-anchor:none] text-foreground outline-none")}
     >
       {/* Its line shows that the article has the focus: a frame around everything would be loud. */}
       <div ref={toolbar} className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center gap-1 border-b border-transparent bg-background px-3 py-2 group-focus-visible/reader:border-ring/60">
@@ -187,11 +200,11 @@ export function Reader({ articleId, actions, onBack }: Props) {
             {t("reader.back")}
           </Button>
         )}
-        <div className="ms-auto flex items-center gap-1">
-          {view?.kind !== "old" && actions}
+        <div className="ms-auto flex flex-wrap items-center justify-end gap-1">
+          {!view && actions}
           {reading && <ReadingSettings reading={reading} onChange={(reader) => change({ reader })} failed={readingFailed} />}
         </div>
-        {view && <VersionBar view={view} waits={!!result?.article?.history.waiting} titleId={viewId} onCompare={versions.compare} onStep={step} onClose={versions.close} />}
+        {view && <VersionBar view={view} waits={!!result?.article?.history.waiting} titleId={viewId} onCompare={versions.compare} onStep={versions.step} onClose={versions.close} />}
       </div>
       {article && (
         <>

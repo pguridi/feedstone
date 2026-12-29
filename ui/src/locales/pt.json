@@ -138,6 +138,8 @@
       "undo": "Desfazer",
       "save": "Salvar ou remover dos salvos",
       "original": "Abrir página original",
+      "next_change": "Próxima mudança",
+      "previous_change": "Mudança anterior",
       "show_more": "Mostrar mais em Prioridade",
       "refresh": "Buscar artigos novos",
       "play_pause": "Reproduzir ou pausar",

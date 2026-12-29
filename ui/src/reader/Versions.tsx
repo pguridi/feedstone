@@ -1,13 +1,15 @@
 import { cn } from "cn";
 import { ArrowDownIcon, ArrowUpIcon } from "lucide-react";
-import { type ComponentProps, useRef, useState } from "react";
+import { type ComponentProps, useEffect, useEffectEvent, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ArticleHistory, VersionInfo } from "@/api";
+import { CHANGE_KEYS } from "@/commands/commands";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cached, dayOf } from "@/home/time";
+import { type Shortcut, shortcutLabel } from "@/keyboard/shortcuts";
 import { useArticle } from "./blocks/context";
 import { pieceLooks } from "./looks";
 import { OwnWords } from "./OwnWords";
@@ -34,7 +36,8 @@ const TextButton = (props: ComponentProps<"button">) => (
 );
 
 /** When the text was updated, or that a newer one waits. Nothing for the many articles that never changed. */
-export function VersionLine({ history: { count, updatedAt, compareWith, waiting } }: { history: ArticleHistory }) {
+export function VersionLine({ history }: { history: ArticleHistory }) {
+  const { count, updatedAt, compareWith, waiting } = history;
   const { t } = useTranslation();
   const { versions } = useArticle();
   const momentOf = useMoment();
@@ -47,13 +50,13 @@ export function VersionLine({ history: { count, updatedAt, compareWith, waiting 
       <span className="flex flex-wrap gap-x-3 gap-y-0.5">
         {compareWith && <TextButton onClick={() => versions.compare(compareWith)}>{t("versions.see")}</TextButton>}
         {waiting && <TextButton onClick={versions.showNewest}>{t("versions.show_newest")}</TextButton>}
-        <VersionMenu count={count} />
+        <VersionMenu history={history} />
       </span>
     </OwnWords>
   );
 }
 
-function VersionMenu({ count }: { count: number }) {
+function VersionMenu({ history }: { history: ArticleHistory }) {
   const { t } = useTranslation();
   const { versions } = useArticle();
   const momentOf = useMoment();
@@ -64,10 +67,18 @@ function VersionMenu({ count }: { count: number }) {
 
   // It opens with its items, so that the first one takes the focus.
   const onOpenChange = async (open: boolean) => setAll(open ? await versions.list() : undefined);
+  const isOpen = all !== undefined;
+  /** Shows what the article has now, unless the menu was closed in the meantime. */
+  const renew = useEffectEvent(() => {
+    if (isOpen) void versions.list().then((now) => now && setAll((shown) => shown && now));
+  });
+  useEffect(() => renew(), [history]);
   /** When the menu is gone and the focus is back, or the menu would take it from the version. */
   const onClosed = (event: Event) => {
     event.preventDefault();
-    trigger.current?.focus({ preventScroll: true });
+    // The line may be gone, or stand elsewhere, after a change of the article.
+    if (trigger.current) trigger.current.focus({ preventScroll: true });
+    else versions.refocus();
     if (chosen.current) versions.open(chosen.current);
     chosen.current = undefined;
   };
@@ -78,9 +89,9 @@ function VersionMenu({ count }: { count: number }) {
   ].filter(Boolean).join(". ");
 
   return (
-    <DropdownMenu open={all !== undefined} onOpenChange={(open) => void onOpenChange(open)}>
+    <DropdownMenu open={isOpen} onOpenChange={(open) => void onOpenChange(open)}>
       <DropdownMenuTrigger asChild>
-        <TextButton ref={trigger}>{t("versions.count", { count })}</TextButton>
+        <TextButton ref={trigger}>{t("versions.count", { count: history.count })}</TextButton>
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="start"
@@ -150,13 +161,14 @@ export function VersionBar({ view, waits, titleId, onCompare, onStep, onClose }:
 
 function Steps({ at, count, onStep }: { at: number; count: number; onStep: (by: 1 | -1) => void }) {
   const { t } = useTranslation();
+  const hint = (name: string, key: Shortcut) => t("commands.with_key", { name, key: shortcutLabel(key) });
   return (
     <>
       <span className="me-1 text-muted-foreground tabular-nums">{t("versions.at", { at: at + 1, count })}</span>
-      <Button variant="ghost" size="icon-sm" aria-label={t("versions.previous")} title={t("versions.previous")} disabled={at === 0} onClick={() => onStep(-1)}>
+      <Button variant="ghost" size="icon-sm" aria-label={t("versions.previous")} title={hint(t("versions.previous"), CHANGE_KEYS.previous)} disabled={at === 0} onClick={() => onStep(-1)}>
         <ArrowUpIcon aria-hidden />
       </Button>
-      <Button variant="ghost" size="icon-sm" aria-label={t("versions.next")} title={t("versions.next")} disabled={at === count - 1} onClick={() => onStep(1)}>
+      <Button variant="ghost" size="icon-sm" aria-label={t("versions.next")} title={hint(t("versions.next"), CHANGE_KEYS.next)} disabled={at === count - 1} onClick={() => onStep(1)}>
         <ArrowDownIcon aria-hidden />
       </Button>
     </>

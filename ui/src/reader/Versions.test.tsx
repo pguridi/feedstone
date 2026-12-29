@@ -10,7 +10,6 @@ import { article, block, image, line, lines, link, p, showReader, text, updated,
 beforeAll(() => {
   // For the menu.
   Object.assign(Element.prototype, { hasPointerCapture: () => false, releasePointerCapture: () => {}, scrollIntoView: () => {} });
-  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
 });
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -401,4 +400,91 @@ test("an old version has no sound to play, only the blocks that say there was so
   const audio = block({ Audio: {} });
   expect(tracksOf(article({ blocks: [audio], media: ["0000000a"] })).size).toBe(1);
   expect(tracksOf(old({ blocks: [audio], media: [], episode: null })).size).toBe(0);
+});
+
+test("an answer that comes after something else was asked for changes nothing", async () => {
+  const slow = later<ArticleView>();
+  showReader(shown, fakes({ openVersion: () => slow.promise }));
+  await chooseFirst();
+  await click("See what changed");
+  await screen.findByText(/^What changed from/);
+  await act(async () => slow.resolve(old()));
+  expect(screen.getByText(/^What changed from/)).toBeVisible();
+  expect(screen.queryByText("The old text")).toBeNull();
+});
+
+test("the message about a version that could not be loaded goes with the way back", async () => {
+  const compareVersions = () => Promise.reject("storage");
+  showReader(shown, fakes({ compareVersions }));
+  await openFirst();
+  await click("Compare with the newest");
+  expect(await screen.findByRole("alert")).toHaveTextContent("could not be loaded");
+  await click("Back to the newest");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test.each([
+  ["goes", article().history],
+  ["moves", waiting("saved")],
+])("when the line %s while its menu is open, the focus stays in the reader", async (_what, after) => {
+  let history = shown.history;
+  const changes = articleChanges();
+  showReader({}, fakes({ openArticle: async () => article({ ...shown, history }), onArticlesChanged: changes.listen }));
+  await click("3 versions");
+  await screen.findByRole("menu");
+  history = after;
+  await changes.arrive();
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(surface().contains(document.activeElement)).toBe(true);
+});
+
+test("an open menu shows the versions as they are now", async () => {
+  let history = shown.history;
+  let versions = updatedVersions;
+  const changes = articleChanges();
+  const api = fakes({
+    openArticle: async () => article({ ...shown, history }), articleVersions: vi.fn(async () => versions), onArticlesChanged: changes.listen,
+  });
+  showReader({}, api);
+  await click("3 versions");
+  expect(await screen.findAllByRole("menuitemradio")).toHaveLength(3);
+  // What was shown until now has an ID.
+  versions = [{ ...updatedVersions[0]!, seenAt: new Date().toISOString() }, { ...updatedVersions[0]!, id: "v3", isNewest: false }, ...updatedVersions.slice(1)];
+  history = { ...updated, count: 4 };
+  await changes.arrive();
+  const items = await screen.findAllByRole("menuitemradio");
+  expect(items).toHaveLength(4);
+  await userEvent.click(items[1]!);
+  expect(api.openVersion).toHaveBeenCalledWith("a1", "v3");
+});
+
+test("a list that comes after the menu was closed does not open it again", async () => {
+  let history = shown.history;
+  const slow = later<typeof updatedVersions>();
+  const changes = articleChanges();
+  const articleVersions = vi.fn(async () => updatedVersions).mockImplementationOnce(async () => updatedVersions).mockImplementationOnce(() => slow.promise);
+  showReader({}, fakes({ openArticle: async () => article({ ...shown, history }), articleVersions, onArticlesChanged: changes.listen }));
+  await click("3 versions");
+  await screen.findByRole("menu");
+  history = { ...updated, count: 4 };
+  await changes.arrive();
+  await userEvent.keyboard("{Escape}");
+  await act(async () => slow.resolve(updatedVersions));
+  expect(articleVersions).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("menu")).toBeNull();
+});
+
+test("a focused link stays clear of the toolbar, however many rows it has", async () => {
+  let measure = () => {};
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(notify: () => void) { measure = notify; }
+    observe() {} unobserve() {} disconnect() {}
+  });
+  showReader(shown, fakes());
+  await screen.findByRole("article");
+  for (const height of [49, 159]) {
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(height);
+    measure();
+    expect(parseInt(surface().style.scrollPaddingTop)).toBeGreaterThan(height);
+  }
 });

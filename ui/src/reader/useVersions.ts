@@ -1,7 +1,8 @@
-import { type RefObject, useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import type { ArticleView, VersionInfo } from "@/api";
 import { useApi } from "@/api/context";
+import type { OtherText } from "@/home/useSelection";
 import { useStableAll } from "@/hooks/useStable";
 import { shortcutFor } from "@/keyboard/shortcuts";
 import { type Changes, changesIn } from "./changes";
@@ -29,6 +30,8 @@ export type VersionActions = {
   /** Compares a version with the shown text. The older one comes first. */
   compare(id: string): void;
   showNewest(): void;
+  /** Gives the focus to the reader when what had it is gone. */
+  refocus(): void;
 };
 
 const scrollTo = (scroller: HTMLElement, top: number) => {
@@ -41,6 +44,7 @@ const scrollTo = (scroller: HTMLElement, top: number) => {
  */
 export function useVersions(
   articleId: string, article: ArticleView | undefined, surface: RefObject<HTMLElement | null>, edge: () => number, renew: () => void,
+  onOtherText?: (other: OtherText | null) => void,
 ) {
   const api = useApi();
   const [shown, setShown] = useState<{ articleId: string; view: VersionView }>();
@@ -82,6 +86,7 @@ export function useVersions(
 
   const close = () => {
     asked.current++;
+    setFailedIn(undefined);
     const takesFocus = hasFocus();
     flushSync(() => setView(null));
     if (takesFocus) surface.current!.focus({ preventScroll: true });
@@ -102,7 +107,24 @@ export function useVersions(
     }
   };
 
-  const actions = useStableAll<VersionActions & { close(): void }>({
+  /** Whether there is a change after the current one, or before it. */
+  const canStep = (by: 1 | -1) => view?.kind === "comparison" && view.at + by >= 0 && view.at + by < (view.changes?.count ?? 0);
+
+  /** Goes to the change after the current one, or before it. */
+  const step = (by: 1 | -1) => {
+    if (view?.kind !== "comparison" || !canStep(by)) return;
+    const at = view.at + by;
+    const scroller = surface.current!;
+    const change = scroller.querySelector<HTMLElement>(`[data-change="${at}"]`);
+    // As when the comparison cannot be drawn.
+    if (!change) return;
+    flushSync(() => setView({ ...view, at }));
+    change.focus({ preventScroll: true });
+    // With what stands above it still in sight.
+    scrollTo(scroller, scroller.scrollTop + change.getBoundingClientRect().top - edge() - scroller.clientHeight / 5);
+  };
+
+  const actions = useStableAll<VersionActions & { close(): void; step(by: 1 | -1): void }>({
     list: () => ask(api.articleVersions(articleId)),
     open: async ({ id, seenAt }) => {
       if (id === null) return;
@@ -122,22 +144,15 @@ export function useVersions(
       show({ kind: "comparison", from: timeOf(from), to: timeOf(to), article: article!, changes, at: 0 });
     },
     showNewest: () => void ask(api.showNewest(articleId)),
+    refocus: () => {
+      // Not when the reader itself is gone.
+      if (surface.current && hasFocus()) surface.current.focus({ preventScroll: true });
+    },
     close,
+    step,
   });
 
-  /** Goes to the change after the current one, or before it. */
-  const step = (by: 1 | -1) => {
-    if (view?.kind !== "comparison") return;
-    const at = view.at + by;
-    const scroller = surface.current!;
-    const change = scroller.querySelector<HTMLElement>(`[data-change="${at}"]`);
-    if (!change) return;
-    flushSync(() => setView({ ...view, at }));
-    change.focus({ preventScroll: true });
-    // With what stands above it still in sight.
-    scrollTo(scroller, scroller.scrollTop + change.getBoundingClientRect().top - edge() - scroller.clientHeight / 5);
-  };
-
+  const [canGoOn, canGoBack] = [canStep(1), canStep(-1)];
   const isOpen = view !== null;
   useEffect(() => {
     if (!isOpen) return;
@@ -151,5 +166,12 @@ export function useVersions(
     return () => document.removeEventListener("keydown", onKey);
   }, [isOpen, actions]);
 
-  return { view, failed: failedIn === articleId, actions, step };
+  // Before it is painted, so that no key comes in between.
+  useLayoutEffect(() => {
+    if (!isOpen) return;
+    onOtherText?.({ canStep: (by) => (by === 1 ? canGoOn : canGoBack), step: actions.step });
+    return () => onOtherText?.(null);
+  }, [isOpen, canGoOn, canGoBack, actions, onOtherText]);
+
+  return { view, failed: failedIn === articleId, actions };
 }

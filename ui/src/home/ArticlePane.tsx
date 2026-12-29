@@ -48,6 +48,7 @@ export function ArticlePane({ selection, commands, Reader, onBack }: Omit<Layout
         <Reader
           articleId={openId}
           onBack={onBack}
+          onOtherText={selection.setOtherText}
           actions={
             <>
               <ActionButton id="save" commands={commands} />

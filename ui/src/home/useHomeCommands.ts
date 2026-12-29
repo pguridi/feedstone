@@ -61,7 +61,11 @@ export function useHomeCommands(
   /** Going back from it leads to Home. */
   const isBelowHome = openList !== null || screen === "discover";
   const target = hasList ? selection.current : null;
+  /** What the user sees and can act on. */
+  const seen = selection.otherText ? null : target;
   const isOpen = selection.openId !== null;
+
+  const canStep = (by: 1 | -1) => selection.otherText?.canStep(by) ?? false;
 
   async function markDone(card: Card) {
     const { id, title } = card;
@@ -144,21 +148,23 @@ export function useHomeCommands(
         else selection.close("field");
       },
     },
-    done: { enabled: target !== null, run: () => target && void markDone(target) },
+    done: { enabled: seen !== null, run: () => seen && void markDone(seen) },
     done_all: {
       enabled: openList !== null && !marking.includes(keyOf(openList)) && (selection.current !== null || articles.hasNext),
       run: () => openList && void markAllDone(openList),
     },
     undo: { enabled: canUndo, run: undoLast },
     save: {
-      enabled: target !== null,
-      pressed: target?.saved ?? false,
-      run: () => target && orSay(articles.setSaved(target, !target.saved)),
+      enabled: seen !== null,
+      pressed: seen?.saved ?? false,
+      run: () => seen && orSay(articles.setSaved(seen, !seen.saved)),
     },
     original: {
-      enabled: target !== null,
-      run: () => target && openOriginal(target.id),
+      enabled: seen !== null,
+      run: () => seen && openOriginal(seen.id),
     },
+    next_change: { enabled: canStep(1), run: () => selection.otherText?.step(1) },
+    previous_change: { enabled: canStep(-1), run: () => selection.otherText?.step(-1) },
     show_more: {
       enabled: screen === "home" && articles.canShowMore,
       run: () => articles.showMore().catch(() => fail(t("home.more_failed"))),
