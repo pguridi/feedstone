@@ -13,7 +13,7 @@ use super::feeds::{
     FetchState, add_feed, allow_host, fetch_state, forget_host, is_private, places, remove_places,
     restore_feed, set_fetch_state, set_private, start_subscription, title_of, unfollow,
 };
-use super::stopped::{OwnerAndSite, owner_and_site, take_back_new_owner};
+use super::pictures::forget_icon;
 use super::{Id, Link, Store, StoreError, Time, or_missing, search};
 
 /// A feed that took the place of a stopped one, for `undo_replacement`.
@@ -24,7 +24,6 @@ pub struct Replaced {
     /// `None` when the user followed the new one already.
     came: Option<Came>,
     made_private: Option<MadePrivate>,
-    noted_owner: Option<NotedOwner>,
 }
 
 /// That the replacement brought the new feed.
@@ -45,16 +44,6 @@ struct MadePrivate {
     at: Option<String>,
 }
 
-/// That the replacement noted a new owner of the address, because the feed had stopped: see
-/// `stopped::has_new_owner`. All times are as they are stored.
-#[derive(Clone, Debug)]
-struct NotedOwner {
-    before: OwnerAndSite,
-    after: OwnerAndSite,
-    /// As in `Came`, also for a feed that the user followed already.
-    added_at: Option<String>,
-}
-
 /// What a removed feed had, for the Undo of its removal.
 #[derive(Clone)]
 struct Removed {
@@ -64,6 +53,8 @@ struct Removed {
     deleted_at: Option<String>,
     title: String,
     site: Option<String>,
+    /// When its address may have got another owner, as it is stored. Undo leaves a later one.
+    new_owner_at: Option<String>,
     places: Vec<Id>,
     allowed_host: Option<(String, u16)>,
     state: FetchState,
@@ -110,8 +101,6 @@ impl Store {
             Some(new) if there.is_none() => removed(&tx, new)?,
             _ => None,
         };
-        let owner_before = known.map(|new| owner_and_site(&tx, new)).transpose()?;
-        let owner_before = owner_before.unwrap_or_default();
         let new = match there {
             Some(new) if fetch_state(&tx, new)?.waits_for_user() => {
                 return Err(StoreError::NotFound);
@@ -135,24 +124,19 @@ impl Store {
         }
         unfollow(&tx, old, &now)?;
         let (added_at, at) = times(&tx, new)?;
-        let owner = owner_and_site(&tx, new)?;
         tx.commit()?;
-        let noted_owner = (owner.since != owner_before.since).then(|| NotedOwner {
-            before: owner_before,
-            after: owner,
-            added_at: added_at.clone(),
-        });
         Ok(Replaced {
             old,
             new,
             came: there.is_none().then_some(Came { added_at, removed }),
             made_private: makes_private.then_some(MadePrivate { before, at }),
-            noted_owner,
         })
     }
 
     /// Takes back `replace_feed`, also late and more than once. What the user did since then stays: a feed
-    /// that they followed or removed themselves is left as it is.
+    /// that they followed or removed themselves is left as it is. So is a new owner that the replacement noted,
+    /// because nobody was asked whether the new feed still is the same: its words correct nothing that was saved
+    /// before. One that stays followed also keeps its site and icon of now.
     pub fn undo_replacement(&self, replaced: &Replaced) -> Result<(), StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -165,21 +149,12 @@ impl Store {
         {
             set_private(&tx, new, made.before, &now)?;
         }
-        // One that the user removed or followed again since then keeps it: that is the careful side.
-        let noted = match &replaced.noted_owner {
-            Some(noted) if noted.added_at == added_at && is_followed(&tx, new)? => Some(noted),
-            _ => None,
-        };
         if let Some(came) = &replaced.came
             && came.added_at == added_at
             && unfollow(&tx, new, &now)? > 0
             && let Some(removed) = &came.removed
         {
             give_back(&tx, new, removed, &now)?;
-        }
-        // Last, because it changes the state that was given back.
-        if let Some(noted) = noted {
-            take_back_new_owner(&tx, new, &noted.after, &noted.before)?;
         }
         restore_feed(&tx, replaced.old)?;
         tx.commit()?;
@@ -208,13 +183,6 @@ impl Store {
         if let Some(heir) = done[at..].iter_mut().find(|later| later.new == undone.new) {
             heir.made_private = heir.made_private.take().or(undone.made_private);
             heir.came = heir.came.take().or(undone.came);
-            match (&mut heir.noted_owner, undone.noted_owner) {
-                (Some(later), Some(one)) if later.before.since == one.after.since => {
-                    later.before = one.before
-                }
-                (Some(_), _) => {}
-                (none, one) => *none = one,
-            }
         }
         Ok(())
     }
@@ -241,7 +209,7 @@ fn removed(tx: &Transaction, feed: Uuid) -> Result<Option<Removed>, StoreError> 
     let state = fetch_state(tx, feed)?;
     let places = places(tx, feed)?;
     let sql = "SELECT important, full_page, name, check_interval, added_at, private,
-                      deleted_at, title, site, host, port
+                      deleted_at, title, site, new_owner_at, host, port
                FROM feed JOIN subscription ON subscription.feed_id = feed.id
                LEFT JOIN allowed_host ON allowed_host.feed_id = feed.id
                WHERE feed.id = ?1";
@@ -259,6 +227,7 @@ fn removed(tx: &Transaction, feed: Uuid) -> Result<Option<Removed>, StoreError> 
             deleted_at: row.get("deleted_at")?,
             title: row.get("title")?,
             site: row.get("site")?,
+            new_owner_at: row.get("new_owner_at")?,
             places,
             allowed_host: host.zip(row.get("port")?),
             state,
@@ -289,9 +258,10 @@ fn give_back(tx: &Transaction, feed: Uuid, was: &Removed, now: &Time) -> Result<
             now
         ],
     )?;
-    tx.execute(
-        "UPDATE feed SET title = ?2, site = ?3 WHERE id = ?1",
+    let new_owner_at: Option<String> = tx.query_row(
+        "UPDATE feed SET title = ?2, site = ?3 WHERE id = ?1 RETURNING new_owner_at",
         params![Id(feed), was.title, was.site],
+        |row| row.get(0),
     )?;
     remove_places(tx, feed, now)?;
     for place in &was.places {
@@ -306,7 +276,14 @@ fn give_back(tx: &Transaction, feed: Uuid, was: &Removed, now: &Time) -> Result<
     if let Some((host, port)) = &was.allowed_host {
         allow_host(tx, feed, host, *port)?;
     }
-    set_fetch_state(tx, feed, &was.state)?;
+    let mut state = was.state.clone();
+    if new_owner_at != was.new_owner_at {
+        // The icon that came meanwhile may be of somebody else. The feed is read whole next time, because it names
+        // its picture.
+        forget_icon(tx, feed)?;
+        (state.etag, state.last_modified) = (None, None);
+    }
+    set_fetch_state(tx, feed, &state)?;
     if before != title_of(tx, feed)? {
         search::renamed(tx, feed)?;
     }

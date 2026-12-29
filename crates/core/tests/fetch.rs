@@ -723,6 +723,27 @@ async fn a_fetcher_for_https_has_its_own_time_limit() {
     assert_eq!(error, Some(FetchError::Timeout));
 }
 
+/// The rest comes within a limit of its own, but not within that of the whole.
+#[tokio::test]
+async fn the_time_limit_covers_the_beginning_and_the_rest_together() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let limit = Duration::from_secs(1);
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let _ = stream.read(&mut [0; 1024]).await;
+        tokio::time::sleep(limit * 6 / 10).await;
+        let _ = stream
+            .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\na")
+            .await;
+        tokio::time::sleep(limit * 7 / 10).await;
+        let _ = stream.write_all(b"b").await;
+    });
+    let fetcher = allowing("127.0.0.1", port).https_only(limit);
+    let error = error_for(&fetcher, &format!("http://127.0.0.1:{port}/")).await;
+    assert_eq!(error, Some(FetchError::Timeout));
+}
+
 /// The tests of the app use this as an app without a network.
 #[tokio::test]
 async fn without_any_time_nobody_is_asked() {

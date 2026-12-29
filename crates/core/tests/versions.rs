@@ -1015,38 +1015,51 @@ fn a_new_owner_never_takes_the_place_of_a_saved_text() {
     }
 }
 
-/// The user removed a feed that had stopped, let it take the place of another one, and took back both.
+/// A stopped feed takes the place of another one, and the user takes that back. Nobody was asked whether it is
+/// still the same feed, so its new words are not a correction of what was saved before.
 #[test]
-fn a_feed_corrects_saved_texts_as_before_after_its_replacement_was_undone() {
-    let story = |is_replaced: bool, is_undone: bool| {
+fn a_new_owner_corrects_no_saved_text_after_the_undo_of_a_replacement() {
+    let honest = "What the newspaper said.";
+    // `undone` says whether the feed was asked before the Undo. `None`: it never took a place.
+    let story = |was_there: bool, undone: Option<bool>| {
         let t = TestStore::new();
         let feed = t.feed("news");
-        let id = t.created(entry(feed, "What the newspaper said."));
+        let id = t.created(entry(feed, honest));
         t.store.set_saved(id, true).unwrap();
         t.stop(feed, Timestamp::now());
-        t.store.remove_feed(feed).unwrap();
-        if is_replaced {
+        if !was_there {
+            t.store.remove_feed(feed).unwrap();
+        }
+        if let Some(asked_before) = undone {
             let dead = t.feed("dead");
             t.stop(dead, Timestamp::now());
             let address = t.store.feed(feed).unwrap().unwrap().url;
             let replaced = t.store.replace_feed(dead, &address, "News", None).unwrap();
-            assert_eq!(replaced.new, feed);
-            if is_undone {
-                t.store.undo_replacement(&replaced).unwrap();
+            assert_eq!((replaced.new, replaced.was_there()), (feed, was_there));
+            if asked_before {
+                t.save(entry(feed, &long("A lie.")));
             }
+            t.store.undo_replacement(&replaced).unwrap();
         }
         t.store.restore_feed(feed).unwrap();
-        t.save(entry(feed, &long("What it says now.")));
-        assert_eq!(t.text(id), "What the newspaper said.");
-        // It waits, unless somebody else may have written it.
+        t.save(entry(feed, &long("Another lie.")));
+        assert_eq!(t.text(id), honest);
+        // Neither text is lost.
+        assert_eq!(t.kept(id).len(), 1 + usize::from(undone == Some(true)));
+        t.with_text(id, &long("Another lie."));
+        let waits = t.store.article(id).unwrap().unwrap().history.waiting;
+        // Nor does it come when the article is no longer saved.
         t.store.set_saved(id, false).unwrap();
-        t.text(id)
+        (waits.is_some(), t.text(id) == honest)
     };
-    let untouched = story(false, false);
-    assert_eq!(story(true, true), untouched);
-    // Until then somebody else may have the address.
-    assert_eq!(story(true, false), "What the newspaper said.");
-    assert_ne!(untouched, "What the newspaper said.");
+    for was_there in [true, false] {
+        for asked_before in [true, false] {
+            let after = story(was_there, Some(asked_before));
+            assert_eq!(after, (false, true), "{was_there} {asked_before}");
+        }
+        // A feed that never took a place corrects its texts as before.
+        assert_eq!(story(was_there, None), (true, false), "{was_there}");
+    }
 }
 
 /// An article that is damaged is saved again at the next refresh, but not with the words of the new owner.
