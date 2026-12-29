@@ -672,6 +672,26 @@ async fn a_page_that_cannot_be_read_keeps_the_excerpt() {
     site.assert_keeps_excerpt(article);
 }
 
+/// What the page shows until the part comes also names somebody, and with two names nobody is the author.
+#[tokio::test]
+async fn a_part_that_comes_later_says_who_wrote_it() {
+    let (site, _, article) = Site::with_excerpt().await;
+    let whole = page("spiral").replace("<meta name=author content='Ana Mar'>", "");
+    let (start, rest) = whole.split_once("<h1>Light</h1>").unwrap();
+    let (text, end) = rest.split_once("</article>").unwrap();
+    let late = format!(
+        "{start}<h1>Light</h1><!--$?--><template id=\"B:0\"></template>\
+         <a rel=author>The newsroom</a><!--/$--></article>\
+         <div hidden id=\"S:0\"><a rel=author>Ana Mar</a>{text}</div>\
+         <script>$RC(\"B:0\",\"S:0\")</script>{end}"
+    );
+    site.serve("/post", html(late)).await;
+    site.load(article).await.unwrap();
+    assert!(site.text(article).contains("spiral"));
+    let authors = site.article(article).metadata.authors.unwrap();
+    assert_eq!(authors.value, ["Ana Mar"]);
+}
+
 #[tokio::test]
 async fn a_page_for_subscribers_keeps_the_excerpt() {
     let (site, _, article) = Site::with_excerpt().await;
