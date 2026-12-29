@@ -4191,6 +4191,38 @@ async fn a_new_owner_that_comes_by_a_side_door_corrects_no_saved_text() {
     }
 }
 
+/// The link that the user follows again leads to another feed of theirs by now, which gets the old articles.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_feed_that_is_pasted_and_leads_to_another_one_takes_its_new_owner_there() {
+    let honest = "The council voted, and the lamp in the harbour stays where it is.";
+    let lie = "The casino is open, and the lamp in the harbour was sold to it.";
+    let mut world = World::new();
+    let is_sold = Arc::new(AtomicBool::new(false));
+    let sold = is_sold.clone();
+    let link = world
+        .server(move |path| match (path, sold.load(Ordering::SeqCst)) {
+            (_, false) => harbour(honest, JANUARY_1),
+            ("/feed", _) => redirect("/feed/"),
+            _ => harbour(lie, JANUARY_5),
+        })
+        .await;
+    let blog = world.follow_working(&link);
+    run(&world.refresher(vec![]), Which::Due).await;
+    let id = world.store.latest(9).unwrap()[0].id;
+    world.store.set_saved(id, true).unwrap();
+
+    is_sold.store(true, Ordering::SeqCst);
+    world.stop(blog, MONTH);
+    let other = world.follow_working(&link.join("/feed/").unwrap());
+    let refresher = world.refresher(vec![]);
+    assert_eq!(refresher.subscribe(&link, None).await.unwrap(), other);
+    assert_eq!(followed(&world.t), [other]);
+    assert!(world.t.owner(other).is_some());
+    let article = world.store.article(id).unwrap().unwrap();
+    assert_eq!(plain_text(&article.blocks), honest);
+    assert_eq!(article.history.waiting, None);
+}
+
 /// The same old story, with the same ID, link and title, but without dates and with other words. Once from another feed,
 /// and once from the old address, which comes back without a question because it lists what the blog had.
 #[tokio::test(flavor = "multi_thread")]

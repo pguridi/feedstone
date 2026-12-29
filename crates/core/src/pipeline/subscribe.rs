@@ -175,6 +175,8 @@ impl<'a> Subscriber<'a> {
         let s = self.asker.store;
         let answered = &response.final_url;
         if let Some(feed) = present {
+            // Before its articles may go to another feed, which has not stopped.
+            s.follow_again(feed, parsed.site.as_ref())?;
             s.settle_address(feed, answered)?;
         }
         // The other spelling may be a feed that is there, or was.
