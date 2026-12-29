@@ -25,29 +25,6 @@ test("an answer that says nothing new gives nothing to render, and a change only
   expect(changed.map(({ id }) => id)).toEqual(["tide_tables"]);
 });
 
-test("an icon that arrives while the screen is open is shown, and only its own feed changes", async () => {
-  const base = createSampleApi(undefined, { isSilent: true });
-  let icon = "0a1b2c3d";
-  let arrived = () => {};
-  const api: Api = {
-    ...base,
-    catalogue: async () => {
-      const all = await base.catalogue();
-      return { ...all, feeds: all.feeds.map((feed) => (feed.id === "query_plan" ? { ...feed, icon } : feed)) };
-    },
-    onPicturesChanged: (callback) => {
-      arrived = callback;
-      return () => {};
-    },
-  };
-  const result = await open(api);
-  const before = result.current.catalogue!.feeds;
-  icon = "f".repeat(64);
-  act(() => arrived());
-  await waitFor(() => expect(result.current.catalogue!.feeds.find(({ id }) => id === "query_plan")!.icon).toBe(icon));
-  expect(result.current.catalogue!.feeds.filter((feed, index) => feed !== before[index])).toHaveLength(1);
-});
-
 test("a feed that is there twice, in two spellings of its address, is unfollowed and restored as one", async () => {
   const base = createSampleApi(undefined, { isSilent: true });
   const there = new Set(["old", "new"]);

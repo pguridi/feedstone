@@ -15,6 +15,7 @@ use feedstone_core::settings::Settings;
 use feedstone_core::sources::Sources;
 use feedstone_core::store::Store;
 use jiff::tz::TimeZone;
+use quick_xml::escape::escape;
 
 use crate::Failure;
 
@@ -197,11 +198,6 @@ fn page_of(icons: &Icons, elsewhere: &BTreeMap<&str, String>) -> String {
         without.len(),
         without.join(", ")
     )
-}
-
-fn escape(text: &str) -> String {
-    let text = text.replace('&', "&amp;").replace('<', "&lt;");
-    text.replace('"', "&quot;")
 }
 
 #[cfg(test)]

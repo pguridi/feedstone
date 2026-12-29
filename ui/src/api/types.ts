@@ -306,8 +306,7 @@ firstRun: boolean,
  */
 followed: string | null, 
 /**
- * The name of its icon, as in `FeedInfo`: the one that was loaded because the user follows it, or else the
- * one that ships with the app.
+ * The name of the icon that ships with the app. A followed feed may have another one in `FeedInfo`.
  */
 icon: string | null, };
 

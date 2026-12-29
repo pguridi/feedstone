@@ -10,6 +10,8 @@ use std::sync::LazyLock;
 
 use sha2::{Digest, Sha256};
 
+use crate::pictures::file_name;
+
 pub const LIST: &str = include_str!("../starter/icons.txt");
 pub const PICTURES: &[u8] = include_bytes!("../starter/icons.bin");
 
@@ -40,8 +42,9 @@ pub fn named(name: &str) -> Option<&'static [u8]> {
 /// The name of an icon, made from what is in it, so that a changed one has another address. It is short because
 /// the UI gets hundreds at once, and no name of a small copy in the folder of the app is.
 pub fn name_of(icon: &[u8]) -> String {
-    let hash = Sha256::digest(icon);
-    hash[..4].iter().map(|byte| format!("{byte:02x}")).collect()
+    let mut name = file_name(Sha256::digest(icon).into());
+    name.truncate(8);
+    name
 }
 
 /// The two files for these icons, each with the ID of its feed.

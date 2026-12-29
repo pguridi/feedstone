@@ -7,7 +7,6 @@ use std::{
 
 use feedstone_core::{
     catalogue::{feeds, icons, topics},
-    pictures::file_name,
     settings::{ReadingLanguage, Settings},
     store::Mark,
     suggest::suggest,
@@ -29,7 +28,6 @@ fn week_of(now: Timestamp) -> i64 {
 impl Backend {
     pub fn catalogue(&self) -> Result<Catalogue, ErrorCode> {
         let marks = self.store.catalogue_marks()?;
-        let loaded = self.store.icons()?;
         let reading = reading(self.store.settings()?);
         let topics = topics().iter().map(|topic| CatalogueTopic {
             id: &topic.id,
@@ -56,11 +54,7 @@ impl Backend {
                 Some(Mark::Followed(id)) => Some(id.to_string()),
                 _ => None,
             },
-            icon: match mark {
-                Some(Mark::Followed(id)) => loaded.get(id).copied().map(file_name),
-                _ => None,
-            }
-            .or_else(|| icons::name_for(&feed.id).map(str::to_owned)),
+            icon: icons::name_for(&feed.id),
         });
         Ok(Catalogue {
             topics: topics.collect(),

@@ -6,7 +6,6 @@ use feedstone_core::{
     store::FetchState,
 };
 use jiff::SignedDuration;
-use rusqlite::Connection;
 use serde_json::{Value, json};
 
 fn catalogue_of(setup: &Setup) -> Value {
@@ -86,29 +85,6 @@ fn it_has_every_topic_and_feed_without_an_address() {
     );
     // Nothing is followed yet.
     assert!(suggestions(&answer).is_empty());
-}
-
-#[test]
-fn a_followed_feed_has_the_icon_that_was_loaded_for_it_or_else_the_one_that_ships() {
-    let setup = Setup::offline();
-    let icon = |id: &str| feed(&catalogue_of(&setup), id).unwrap()["icon"].clone();
-    let shipped = icon("lwn");
-    let lwn = store_feed(&setup, "https://lwn.net/headlines/rss");
-    assert_eq!(icon("lwn"), shipped);
-    let database = Connection::open(setup.folder.0.join("feedstone.db")).unwrap();
-    let id = lwn.replace('-', "");
-    let set = |file: Value| {
-        let sql = "INSERT OR REPLACE INTO feed_icon (feed_id, file) VALUES (unhex(?1), unhex(?2))";
-        database.execute(sql, (&id, file.as_str())).unwrap();
-    };
-    set(json!("0a".repeat(32)));
-    assert_eq!(icon("lwn"), "0a".repeat(32));
-    // A damaged one counts as none.
-    set(json!("0a"));
-    assert_eq!(icon("lwn"), shipped);
-    set(json!("0a".repeat(32)));
-    setup.call("remove_feed", json!({ "id": lwn })).unwrap();
-    assert_eq!(icon("lwn"), shipped);
 }
 
 #[test]

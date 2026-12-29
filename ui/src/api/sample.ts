@@ -401,10 +401,7 @@ export function createSampleApi(
     },
     catalogue: async () => structuredClone({
       topics: sampleTopics,
-      feeds: sampleCatalogue.map((feed) => {
-        const followed = present().find(({ id }) => id === idOf(feed));
-        return { ...feed, followed: followed?.id ?? null, icon: followed?.icon ?? feed.icon };
-      }),
+      feeds: sampleCatalogue.map((feed) => ({ ...feed, followed: isPresent(idOf(feed)) ? idOf(feed) : null })),
       suggestions: sampleSuggestions
         .filter(({ id }) => !isPresent(idOf(inCatalogue(id)!)))
         .map(({ id, because }) => ({ id, because: because.filter(isPresent) }))

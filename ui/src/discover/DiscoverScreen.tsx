@@ -57,6 +57,9 @@ export function DiscoverScreen({ place, startLanguages, tree, commands, onStored
   const found = listOf(readable);
   const hasMoreElsewhere = (isSearching || found.length === 0) && listOf(entries).length > found.length;
 
+  /** The icons that were loaded for followed feeds. They arrive while the screen is open. */
+  const loaded = useMemo(() => new Map(tree.feeds.feeds?.map(({ id, icon }) => [id, icon])), [tree.feeds.feeds]);
+
   const topics = catalogue?.topics ?? [];
   const nameOf = (id: string) => topics.find((one) => one.id === id)?.name[i18n.language as Language] ?? id;
   /** The topic on the first level whose second level is shown. */
@@ -191,7 +194,10 @@ export function DiscoverScreen({ place, startLanguages, tree, commands, onStored
               }}
             >
               {found.slice(0, view.count).map(({ feed }) => (
-                <FeedRow key={feed.id} feed={feed} because={isForYou ? because(feed.id) : undefined} actions={actions} />
+                <FeedRow
+                  key={feed.id} feed={feed} icon={loaded.get(feed.followed ?? "") ?? feed.icon}
+                  because={isForYou ? because(feed.id) : undefined} actions={actions}
+                />
               ))}
             </ul>
             {found.length > view.count && (

@@ -449,14 +449,10 @@ fn each_icon_is_a_clean_picture_from_the_app() {
     for name in names {
         let icon = icons::named(name).unwrap();
         assert_eq!(name_of(icon), name);
-        assert!(icon.starts_with(b"\x89PNG\r\n\x1a\n"), "{name}");
-        let side = |at: usize| u32::from_be_bytes(icon[at..at + 4].try_into().unwrap());
-        assert_eq!(side(16), side(20), "{name}");
-        assert!(
-            (16..=icons::SIDE).contains(&side(16)),
-            "{name}: {}",
-            side(16)
-        );
+        let picture = image::load_from_memory_with_format(icon, image::ImageFormat::Png).unwrap();
+        let (width, height) = (picture.width(), picture.height());
+        assert_eq!(width, height, "{name}");
+        assert!((16..=icons::SIDE).contains(&width), "{name}: {width}");
         assert!(
             smaller_icon(icon, icons::SIDE).as_deref() == Some(icon),
             "{name}"

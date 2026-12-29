@@ -5,6 +5,7 @@ import type { Api, Catalogue, CatalogueFeed, LookEntry, ReadingLanguage } from "
 import { ApiContext } from "../api/context";
 import { createSampleApi } from "../api/sample";
 import { sampleCatalogue, sampleTopics } from "../api/sample-catalogue";
+import { smallAddress } from "../api/small";
 import { App } from "../App";
 import { goHome, later, openMenu, setUpBrowser, setWide, showMain, title } from "../home/testing";
 import i18n from "../i18n";
@@ -99,8 +100,8 @@ test("going through long lists, also with followed feeds, asks no site, and pict
     for (let i = 0; i < 5; i++) await user.tab();
   }
   expect(inRow("feed-117", "Stop following feed-117")).toBeVisible();
-  // It only listens for changes of the feeds and their icons.
-  expect(asked.filter((name) => !["onArticlesChanged", "onPicturesChanged"].includes(name))).toEqual([]);
+  // It only listens for changes of the feeds.
+  expect(asked.filter((name) => name !== "onArticlesChanged")).toEqual([]);
   expect(fetched).not.toHaveBeenCalled();
   const icons = [...screen.getByRole("main").querySelectorAll("img")].map((icon) => icon.getAttribute("src"));
   expect(icons).toEqual(feeds.map(({ icon }) => `feedstone-image://localhost/small/${icon}`));
@@ -610,6 +611,25 @@ test.each(["es", "pt"] as const)("the texts of the catalogue are in the language
   await user.type(field(), "semana");
   expect(list()).toHaveTextContent(description[language]);
   expect(list()).not.toHaveTextContent(description.en);
+});
+
+test("a followed feed has the icon that was loaded for it, also one that arrives while the screen is open", async () => {
+  const base = createSampleApi();
+  let icon: string | null = null;
+  const arrived: (() => void)[] = [];
+  const src = () => row("Query Plan").querySelector("img")!.getAttribute("src");
+  await showAll({
+    feeds: async () => (await base.feeds()).map((feed) => (feed.id === "query" ? { ...feed, icon } : feed)),
+    onPicturesChanged: (callback) => {
+      arrived.push(callback);
+      return () => {};
+    },
+  }, base);
+  // Until then, the one that ships.
+  expect(src()).toBe(smallAddress(sampleCatalogue.find(({ id }) => id === "query_plan")!.icon!));
+  icon = "f".repeat(63) + "1";
+  act(() => arrived.forEach((tell) => tell()));
+  await waitFor(() => expect(src()).toBe(smallAddress(icon!)));
 });
 
 test("a feed has its icon, and its letter without one or when it is missing, in a place of the same size", async () => {
