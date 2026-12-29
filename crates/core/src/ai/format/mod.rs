@@ -45,21 +45,6 @@ pub struct Ask<'a> {
     pub schema: &'a Schema,
     /// In tokens, with the thinking.
     pub max_answer: u32,
-    /// Without what a model could refuse: the thinking and the marks of the cache. For the second try after
-    /// [`Fault::FieldRefused`].
-    pub is_bare: bool,
-}
-
-impl Ask<'_> {
-    /// What to say about the thinking, if anything.
-    fn effort(&self) -> Option<&'static str> {
-        match self.model.thinking {
-            _ if self.is_bare => None,
-            Thinking::Off => Some("none"),
-            Thinking::Low => Some("low"),
-            Thinking::Never | Thinking::Unknown => None,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,6 +55,8 @@ pub struct Model {
     /// As the provider names them. What a request can cost at most is [`Format::highest`].
     pub prices: Option<Prices>,
     pub thinking: Thinking,
+    /// Whether we can mark what goes into the cache. Only OpenAI has models that refuse it.
+    pub marks_cache: bool,
     /// In tokens, when the list says it. At OpenRouter the answer counts too.
     pub longest_input: Option<u64>,
     /// In tokens, with the thinking, when the list says it.
@@ -90,6 +77,27 @@ pub enum Thinking {
     Low,
     /// Nothing is said about it, because the model could refuse that.
     Unknown,
+}
+
+impl Model {
+    /// The same model without what it could refuse. It may think now, so an answer needs room for that.
+    pub fn bare(&self) -> Self {
+        Model {
+            thinking: Thinking::Unknown,
+            marks_cache: false,
+            ..self.clone()
+        }
+    }
+}
+
+impl Thinking {
+    fn effort(self) -> Option<&'static str> {
+        match self {
+            Thinking::Off => Some("none"),
+            Thinking::Low => Some("low"),
+            Thinking::Never | Thinking::Unknown => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -132,7 +140,7 @@ pub enum Fault {
     /// The account or the country may not do this.
     NotAllowed,
     /// The model does not know a field that it could do without, and did nothing. Once more with
-    /// [`Ask::is_bare`].
+    /// [`Model::bare`].
     FieldRefused,
     /// This one request is too long or too dear. Others are not.
     TooLarge,
@@ -177,11 +185,8 @@ impl Format {
     pub fn highest(self, prices: &Prices) -> Prices {
         match self {
             Format::OpenAi | Format::Own => *prices,
-            // A workspace can keep its requests in one country, which costs a tenth more.
-            Format::Anthropic => prices.map(|price| price.saturating_add(price.div_ceil(10))),
-            // The list has the price of one provider, sometimes of a slow one for half. The usual ones for
-            // the same model must fit too.
-            Format::OpenRouter => prices.map(|price| price.saturating_mul(2)),
+            Format::Anthropic => messages::highest(prices),
+            Format::OpenRouter => chat::highest(prices),
         }
     }
 
@@ -328,6 +333,7 @@ fn listed(id: Option<&str>, name: Option<&str>) -> Option<Model> {
             .unwrap_or_else(|| id.into()),
         prices: None,
         thinking: Thinking::Unknown,
+        marks_cache: false,
         longest_input: None,
         longest_answer: None,
         answer_limit: "max_tokens",

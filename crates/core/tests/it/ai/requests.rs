@@ -7,10 +7,6 @@ use serde_json::{Value, json};
 use super::{ALL, labels, model, rules};
 
 fn sent(format: Format, model: &Model, text: &str) -> Value {
-    sent_as(format, model, text, false)
-}
-
-fn sent_as(format: Format, model: &Model, text: &str, is_bare: bool) -> Value {
     let (rules, schema) = (rules(), labels());
     let max_answer = 500;
     let ask = Ask {
@@ -19,7 +15,6 @@ fn sent_as(format: Format, model: &Model, text: &str, is_bare: bool) -> Value {
         text,
         schema: &schema,
         max_answer,
-        is_bare,
     };
     serde_json::from_str(&format.request(&ask)).unwrap()
 }
@@ -30,11 +25,9 @@ fn all_rules() -> String {
 
 #[test]
 fn openai_gets_the_cache_marked_after_the_rules() {
-    let body = sent(
-        Format::OpenAi,
-        &model("gpt-6-luna", Thinking::Off),
-        "The bank.",
-    );
+    let mut luna = model("gpt-6-luna", Thinking::Off);
+    luna.marks_cache = true;
+    let body = sent(Format::OpenAi, &luna, "The bank.");
     let expected = json!({
         "model": "gpt-6-luna",
         "store": false,
@@ -58,10 +51,13 @@ fn openai_gets_the_cache_marked_after_the_rules() {
 }
 
 /// https://developers.openai.com/api/docs/guides/prompt-caching: from GPT-5.6 on.
+/// Older ones refuse the marks.
 #[test]
 fn the_cache_is_marked_by_the_version_and_not_by_a_list() {
     let is_marked = |id: &str| {
-        let body = sent(Format::OpenAi, &model(id, Thinking::Unknown), "a");
+        let list = json!({"data": [{"id": id}]}).to_string();
+        let model = &Format::OpenAi.models(list.as_bytes()).unwrap()[0];
+        let body = sent(Format::OpenAi, model, "a");
         let marks = [&body, &body["input"][0]["content"][0]]
             .map(|part| part.to_string().contains("\"mode\":\"explicit\""));
         assert_eq!(marks[0], marks[1], "{id}");
@@ -146,19 +142,15 @@ fn a_model_that_nobody_knows_gets_a_plain_request() {
 
 #[test]
 fn the_second_try_leaves_out_what_a_model_can_refuse() {
-    for format in ALL {
-        for thinking in [Thinking::Off, Thinking::Low] {
-            let body = sent_as(format, &model("gpt-6-luna", thinking), "a", true);
-            for extra in ["reasoning", "thinking", "effort", "cache"] {
-                assert!(!body.to_string().contains(extra), "{format:?} {extra}");
-            }
-        }
-    }
-    // Without it a project could take the dearer tier, and our price would not hold.
-    let tier =
-        |id| sent_as(Format::OpenAi, &model(id, Thinking::Off), "a", true)["service_tier"].clone();
-    assert_eq!(tier("gpt-6-luna"), "default");
-    assert_eq!(tier("omega-1"), Value::Null);
+    let mut luna = model("gpt-6-luna", Thinking::Off);
+    luna.marks_cache = true;
+    let body = sent(Format::OpenAi, &luna.bare(), "a");
+    assert!(body.get("reasoning").is_none());
+    assert!(!body.to_string().contains("prompt_cache"));
+    // Without it a project could take the dearer tier.
+    assert_eq!(body["service_tier"], "default");
+    assert_eq!(luna.bare().thinking, Thinking::Unknown);
+    assert_eq!(luna.bare().prices, luna.prices);
 }
 
 #[test]
@@ -183,14 +175,6 @@ fn the_usual_providers_fit_below_the_highest_price() {
         request: 0,
     };
     assert_eq!(Format::OpenRouter.highest(&slow), usual);
-}
-
-/// Older ones refuse the marks of the cache, and some refuse any word about thinking.
-#[test]
-fn an_unknown_model_of_openai_gets_nothing_special() {
-    let body = sent(Format::OpenAi, &model("gpt-4o", Thinking::Unknown), "a");
-    assert!(body.get("reasoning").is_none());
-    assert!(!body.to_string().contains("prompt_cache"));
 }
 
 #[test]

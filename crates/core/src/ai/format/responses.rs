@@ -12,25 +12,32 @@ use crate::ai::prices::{self, Prices};
 /// What the documents say about the thinking of a model, because the list does not. For any other nothing
 /// is said, and it works too.
 /// https://developers.openai.com/api/docs/guides/reasoning
-fn known(model: &str) -> Option<Thinking> {
+fn known(model: &str) -> Thinking {
     match model {
-        "gpt-6-luna" => Some(Thinking::Off),
+        "gpt-6-luna" => Thinking::Off,
         "gpt-6-astra" | "gpt-6.1-sol" | "gpt-6.2-astra" | "gpt-6.2-sol" | "gpt-6.3-astra" => {
-            Some(Thinking::Low)
+            Thinking::Low
         }
-        _ => None,
+        _ => Thinking::Unknown,
     }
 }
 
 /// Whether a model lets us mark what goes into the cache: GPT-5.6 and later, also those that came after
 /// this app. https://developers.openai.com/api/docs/guides/prompt-caching
 fn marks_cache(model: &str) -> bool {
-    let version = model.strip_prefix("gpt-").unwrap_or_default();
-    let version = version.split('-').next().unwrap_or_default();
+    let Some(version) = model.strip_prefix("gpt-") else {
+        return false;
+    };
+    let version = version
+        .split_once('-')
+        .map_or(version, |(version, _)| version);
     let (major, minor) = version.split_once('.').unwrap_or((version, "0"));
+    // `parse` alone would take "+6".
     let number = |digits: &str| {
-        let is_number = digits.bytes().all(|byte| byte.is_ascii_digit());
-        is_number.then(|| digits.parse::<u32>().ok()).flatten()
+        digits
+            .parse::<u32>()
+            .ok()
+            .filter(|_| !digits.starts_with('+'))
     };
     number(major).zip(number(minor)) >= Some((5, 6))
 }
@@ -42,20 +49,17 @@ pub(super) fn request(ask: &Ask) -> Value {
     let mut body = json!({
         "model": ask.model.id,
         "store": false,
+        // Otherwise the tier of the project counts, and a fast one costs twice as much.
+        "service_tier": "default",
         "max_output_tokens": ask.max_answer,
         "text": {"format": format},
     });
-    // Otherwise the tier of the project counts, and a fast one costs twice as much. A second try leaves it
-    // out only where no price depends on it.
-    if !ask.is_bare || ask.model.prices.is_some() {
-        body["service_tier"] = "default".into();
-    }
-    if !ask.is_bare && marks_cache(&ask.model.id) {
+    if ask.model.marks_cache {
         // By itself OpenAI would also write each article to the cache, which costs more than reading it.
         rules["prompt_cache_breakpoint"] = json!({"mode": "explicit"});
         body["prompt_cache_options"] = json!({"mode": "explicit"});
     }
-    if let Some(effort) = ask.effort() {
+    if let Some(effort) = ask.model.thinking.effort() {
         body["reasoning"] = json!({"effort": effort});
     }
     // Not in `instructions`: newer models put those behind the text, where they are never cached.
@@ -122,7 +126,8 @@ pub(super) fn model(entry: &Value) -> Option<Model> {
     let model = listed(id, text_at(entry, "/display_name"))?;
     Some(Model {
         prices: prices::of(&model.id),
-        thinking: known(&model.id).unwrap_or(Thinking::Unknown),
+        thinking: known(&model.id),
+        marks_cache: marks_cache(&model.id),
         ..model
     })
 }
@@ -130,16 +135,15 @@ pub(super) fn model(entry: &Value) -> Option<Model> {
 pub(super) fn fault(status: u16, body: &Value) -> Option<Fault> {
     let no_money = Fault::NoMoney { until: None };
     let field = text_at(body, "/error/param");
-    // Without a field that every request needs, there is no second try.
-    let is_extra = field.is_none_or(|field| {
-        let extras = ["reasoning", "prompt_cache", "service_tier"];
-        extras.iter().any(|extra| field.contains(extra))
-    });
+    // What `Model::bare` leaves out. Without any other field there is no request.
+    let is_extra =
+        field.is_none_or(|field| field.contains("reasoning") || field.contains("prompt_cache"));
     match (status, text_at(body, "/error/code").unwrap_or_default()) {
         (400..=499, code) if is_policy(code) => Some(Fault::Refused),
-        (400, "unsupported_parameter" | "unsupported_value") if is_extra => {
-            Some(Fault::FieldRefused)
-        }
+        (400, "unsupported_parameter" | "unsupported_value") => Some(match is_extra {
+            true => Fault::FieldRefused,
+            false => Fault::Other,
+        }),
         (400, "context_length_exceeded") => Some(Fault::TooLarge),
         // The project forbids the usual tier, so every request would end like this.
         (400, _) if field == Some("service_tier") => Some(Fault::NotAllowed),

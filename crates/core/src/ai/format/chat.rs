@@ -28,7 +28,7 @@ pub(super) fn request(ask: &Ask, format: Format) -> Value {
     if format == Format::OpenRouter {
         let mut provider = json!({"data_collection": "deny", "require_parameters": true});
         if let Some(prices) = &ask.model.prices {
-            let prices = format.highest(prices);
+            let prices = highest(prices);
             // For a million tokens, as we count them too.
             provider["max_price"] = json!({
                 "prompt": dollars(prices.input),
@@ -37,7 +37,7 @@ pub(super) fn request(ask: &Ask, format: Format) -> Value {
             });
         }
         body["provider"] = provider;
-        if let Some(effort) = ask.effort() {
+        if let Some(effort) = ask.model.thinking.effort() {
             body["reasoning"] = json!({"effort": effort});
         }
     }
@@ -144,6 +144,12 @@ pub(super) fn model(entry: &Value) -> Option<Model> {
         answer_limit,
         ..own_model(entry)?
     })
+}
+
+/// The list has the price of one provider, sometimes of a slow one for half. The usual ones for the same
+/// model must fit too.
+pub(super) fn highest(prices: &Prices) -> Prices {
+    prices.map(|price| price.saturating_mul(2))
 }
 
 /// The highest of all prices that can apply to a request of ours, by hour, day and length. `None` when one

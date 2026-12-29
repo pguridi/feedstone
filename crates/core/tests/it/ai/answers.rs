@@ -456,63 +456,56 @@ fn nothing_at_any_place_panics() {
 }
 
 /// The meaning of each error in the files.
-fn meaning(format: Format, name: &str) -> Fault {
+fn meaning(name: &str) -> Fault {
     let until = Some("2026-12-30T00:00:00Z".parse().unwrap());
-    match (format, name) {
-        (Format::OpenRouter, "openrouter_key_limit" | "openrouter_guardrail_budget") => {
-            Fault::NoMoney { until }
-        }
-        (
-            _,
-            "billing_not_active"
-            | "openrouter_credits"
-            | "openrouter_workspace_budget"
-            | "payment_required",
-        )
-        | (
-            _,
-            "credit_balance_exhausted"
-            | "organization_spend_limit_exceeded"
-            | "project_spend_limit_exceeded",
-        )
-        | (_, "api_key_spend_limit_exceeded" | "organization_usage_limit_exceeded")
-        | (_, "billing_error" | "enforced_spend_limit_reached" | "contract_spend_limit_reached")
-        | (_, "own limit" | "limit of a workspace") => Fault::NoMoney { until: None },
-        (_, "slow_down" | "subscription_sharing_usage_limit_exceeded" | "ramp_limit_exceeded")
-        | (_, "schema_compilation_rate_limit_exceeded")
-        | (_, "openrouter_in_flight_budget" | "openrouter_guardrail_rate_limit") => Fault::Busy,
-        (
-            _,
-            "server_is_overloaded"
-            | "only a detail"
-            | "overloaded_error"
-            | "timed out"
-            | "no provider",
-        ) => Fault::Unknown,
-        (_, "model_not_found" | "not_found_error" | "not_found") => Fault::ModelGone,
-        (_, "wrong key" | "authentication_error" | "authentication") => Fault::KeyRefused,
-        (_, "country" | "tier not allowed" | "permission_error" | "organization_on_hold")
-        | (_, "subscription_sharing_user_not_eligible" | "subscription_sharing_invalid_user")
-        | (_, "chatpass_v2_scope_not_authorized" | "chatpass_v2_invalid_authorization_context") => {
-            Fault::NotAllowed
-        }
-        (
-            _,
-            "refusal"
-            | "content_policy_violation"
-            | "misalignment_policy_violation"
-            | "cyber_policy",
-        ) => Fault::Refused,
-        (_, "max_tokens_exceeded") => Fault::Cut,
-        (_, "unsupported_parameter") => Fault::FieldRefused,
-        (
-            _,
-            "context_length_exceeded"
-            | "payload_too_large"
-            | "request_too_large"
-            | "weight_exceeds_budget",
-        ) => Fault::TooLarge,
-        (_, "invalid_prompt" | "too complex" | "flagged" | "region") => Fault::Other,
+    match name {
+        "openrouter_key_limit" | "openrouter_guardrail_budget" => Fault::NoMoney { until },
+        "billing_not_active"
+        | "openrouter_credits"
+        | "openrouter_workspace_budget"
+        | "payment_required"
+        | "credit_balance_exhausted"
+        | "organization_spend_limit_exceeded"
+        | "project_spend_limit_exceeded"
+        | "api_key_spend_limit_exceeded"
+        | "organization_usage_limit_exceeded"
+        | "billing_error"
+        | "enforced_spend_limit_reached"
+        | "contract_spend_limit_reached"
+        | "own limit"
+        | "limit of a workspace" => Fault::NoMoney { until: None },
+        "slow_down"
+        | "subscription_sharing_usage_limit_exceeded"
+        | "ramp_limit_exceeded"
+        | "schema_compilation_rate_limit_exceeded"
+        | "openrouter_in_flight_budget"
+        | "openrouter_guardrail_rate_limit" => Fault::Busy,
+        "server_is_overloaded"
+        | "only a detail"
+        | "overloaded_error"
+        | "timed out"
+        | "no provider" => Fault::Unknown,
+        "model_not_found" | "not_found_error" | "not_found" => Fault::ModelGone,
+        "wrong key" | "authentication_error" | "authentication" => Fault::KeyRefused,
+        "country"
+        | "tier not allowed"
+        | "permission_error"
+        | "organization_on_hold"
+        | "subscription_sharing_user_not_eligible"
+        | "subscription_sharing_invalid_user"
+        | "chatpass_v2_scope_not_authorized"
+        | "chatpass_v2_invalid_authorization_context" => Fault::NotAllowed,
+        "refusal"
+        | "content_policy_violation"
+        | "misalignment_policy_violation"
+        | "cyber_policy" => Fault::Refused,
+        "max_tokens_exceeded" => Fault::Cut,
+        "unsupported_parameter" => Fault::FieldRefused,
+        "context_length_exceeded"
+        | "payload_too_large"
+        | "request_too_large"
+        | "weight_exceeds_budget" => Fault::TooLarge,
+        "invalid_prompt" | "too complex" | "flagged" | "region" => Fault::Other,
         _ => panic!("no meaning for {name}"),
     }
 }
@@ -521,7 +514,7 @@ fn check_errors(is_mine: impl Fn(Fault) -> bool) {
     let mut count = 0;
     for format in KNOWN {
         for (name, error) in answers_of(format)["errors"].as_object().unwrap() {
-            let expected = meaning(format, name);
+            let expected = meaning(name);
             if is_mine(expected) {
                 let status = error["status"].as_u64().unwrap() as u16;
                 let body = error["body"].to_string();
@@ -602,12 +595,11 @@ fn only_a_field_that_we_can_leave_out_is_worth_a_second_try() {
             json!("reasoning.effort"),
             json!("prompt_cache_options"),
             json!("input[0].content[0].prompt_cache_breakpoint"),
-            json!("service_tier"),
             Value::Null,
         ] {
             assert_eq!(error(400, code, param), Fault::FieldRefused);
         }
-        for param in ["text.format", "max_output_tokens", "input"] {
+        for param in ["text.format", "max_output_tokens", "input", "service_tier"] {
             assert_eq!(error(400, code, json!(param)), Fault::Other);
         }
         // Something may have been done.

@@ -3,8 +3,8 @@
 use serde_json::{Value, json};
 
 use super::{
-    Ask, Came, Fault, Format, Model, Thinking, checked, complete, has, length, listed,
-    maybe_tokens, quoted, rules_of, text_at, tokens,
+    Ask, Came, Fault, Model, Thinking, checked, complete, has, length, listed, maybe_tokens,
+    quoted, rules_of, text_at, tokens,
 };
 use crate::ai::Use;
 use crate::ai::prices::{self, Prices};
@@ -13,19 +13,22 @@ pub(super) fn request(ask: &Ask) -> Value {
     let mut body = json!({
         "model": ask.model.id,
         "max_tokens": ask.max_answer,
-        "system": [{"type": "text", "text": rules_of(ask)}],
+        "system": [{"type": "text", "text": rules_of(ask), "cache_control": {"type": "ephemeral"}}],
         "messages": [{"role": "user", "content": quoted(ask.text)}],
         "output_config": {"format": {"type": "json_schema", "schema": ask.schema.json()}},
     });
-    if !ask.is_bare {
-        body["system"][0]["cache_control"] = json!({"type": "ephemeral"});
-    }
-    match ask.effort() {
-        Some("none") => body["thinking"] = json!({"type": "disabled"}),
-        Some(effort) => body["output_config"]["effort"] = effort.into(),
-        None => {}
+    match ask.model.thinking {
+        Thinking::Off => body["thinking"] = json!({"type": "disabled"}),
+        Thinking::Low => body["output_config"]["effort"] = "low".into(),
+        Thinking::Never | Thinking::Unknown => {}
     }
     body
+}
+
+/// A workspace can keep its requests in one country, which costs a tenth more.
+/// https://platform.claude.com/docs/en/manage-claude/data-residency
+pub(super) fn highest(prices: &Prices) -> Prices {
+    prices.map(|price| price.saturating_add(price.div_ceil(10)))
 }
 
 pub(super) fn used(body: &Value, prices: Option<&Prices>) -> Option<Use> {
@@ -40,7 +43,7 @@ pub(super) fn used(body: &Value, prices: Option<&Prices>) -> Option<Use> {
     let is_global = text_at(body, "/usage/inference_geo") == Some("global");
     let prices = prices.map(|prices| match is_global {
         true => *prices,
-        false => Format::Anthropic.highest(prices),
+        false => highest(prices),
     });
     let cached = maybe_tokens(body, "/usage/cache_read_input_tokens")?;
     let written = maybe_tokens(body, "/usage/cache_creation_input_tokens")?;
