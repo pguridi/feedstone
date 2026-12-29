@@ -23,6 +23,7 @@ type Row = { key: string; height: number } & (
 );
 type Block = Section & { first: number; last: number };
 
+/** How high a heading is before it is measured. With larger text it is higher. */
 const HEADING = 44;
 /** Load the next page when this few rows are left below. */
 const AHEAD = 30;
@@ -138,6 +139,8 @@ function Rows({ list, selection, commands, compact = false }: Parameters<typeof 
   const { selectedId } = selection;
   const current = rows.findIndex(({ key }) => key === selectedId);
 
+  /** What the heading covers at the top, as it was measured. */
+  const [heading, setHeading] = useState(HEADING);
   // eslint-disable-next-line react-hooks/incompatible-library -- nothing from it is memoised here
   const virtual = useVirtualizer<HTMLDivElement, HTMLElement>({
     count: rows.length,
@@ -149,10 +152,13 @@ function Rows({ list, selection, commands, compact = false }: Parameters<typeof 
     useFlushSync: false,
     paddingEnd: 16,
     // Below the heading, which stays in view.
-    scrollPaddingStart: HEADING,
+    scrollPaddingStart: heading,
     scrollPaddingEnd: 8,
   });
   const items = virtual.getVirtualItems();
+  // All headings are as high as the first one.
+  const measured = virtual.measurementsCache[0]?.size ?? HEADING;
+  if (measured !== heading) setHeading(measured);
   const lastDrawn = items.at(-1)?.index ?? 0;
 
   useEffect(() => {
@@ -161,7 +167,7 @@ function Rows({ list, selection, commands, compact = false }: Parameters<typeof 
     if (more === "idle" && lastDrawn >= rows.length - AHEAD) void loadMore();
   }, [hasNext, more, loadMore, lastDrawn, rows]);
 
-  const place = useListPlace({ rows, current, selection, scroller, virtual, heading: HEADING });
+  const place = useListPlace({ rows, current, selection, scroller, virtual, heading });
 
   const { open } = selection;
   const latestOpen = useRef(open);
@@ -175,7 +181,7 @@ function Rows({ list, selection, commands, compact = false }: Parameters<typeof 
     if (isOnRow && event.key === " ") {
       // It scrolls, as in any page, where the button would open the article.
       event.preventDefault();
-      const page = scroller.current!.clientHeight - HEADING * 2;
+      const page = scroller.current!.clientHeight - heading * 2;
       virtual.scrollBy(event.shiftKey ? -page : page);
     }
     // Held since before the row had the focus.
@@ -205,13 +211,14 @@ function Rows({ list, selection, commands, compact = false }: Parameters<typeof 
               style={{ top, height: virtual.measurementsCache[last]!.end - top }}
             >
               <div
-                className="sticky top-0 z-10 flex items-baseline gap-2 bg-background px-3 pt-3.5"
-                style={{ height: HEADING }}
+                ref={virtual.measureElement}
+                data-index={first}
+                className="sticky top-0 z-10 flex h-11 items-baseline gap-2 bg-background px-3 pt-3.5"
               >
                 {id === "list" ? (
-                  <h2 id={`section-${id}`} dir="auto" className="truncate text-[15px] font-semibold">{list.name}</h2>
+                  <h2 id={`section-${id}`} dir="auto" className="truncate text-[0.9375rem] font-semibold">{list.name}</h2>
                 ) : (
-                  <h2 id={`section-${id}`} className="shrink-0 text-[15px] font-semibold whitespace-nowrap">{t(`home.sections.${id}`)}</h2>
+                  <h2 id={`section-${id}`} className="shrink-0 text-[0.9375rem] font-semibold whitespace-nowrap">{t(`home.sections.${id}`)}</h2>
                 )}
                 {id === "priority" && cards.length > 0 && (
                   <span className="truncate text-muted-foreground">{t("home.left", { count: cards.length })}</span>

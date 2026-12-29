@@ -167,6 +167,22 @@ describe.each(["one_list", "three_panes"])("in %s", (layout) => {
     expect(selectedRow()).toHaveFocus();
   });
 
+  test("a heading that is higher with larger text covers no article", async () => {
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.querySelector(":scope > h2") ? 88 : 50;
+    });
+    showMain({}, layout, createSampleApi(manyArticles(80)));
+    await screen.findAllByRole("listitem");
+    expect(placeOf(selectedRow()!)).toBe(88);
+    await scrollTo(1500);
+    expect(placeOf(selectedRow()!)).toBeGreaterThanOrEqual(88);
+    // Going up, a row stops below the heading that sticks.
+    press("j", 5);
+    press("k", 15);
+    expect(scroller().scrollTop).toBeGreaterThan(0);
+    expect(placeOf(selectedRow()!)).toBeGreaterThanOrEqual(88);
+  });
+
   test("scrolling does not take the focus from another place", async () => {
     const { user } = showMain({}, layout, createSampleApi(manyArticles(80)));
     await screen.findAllByRole("listitem");
