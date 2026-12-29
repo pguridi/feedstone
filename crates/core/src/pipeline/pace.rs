@@ -536,7 +536,7 @@ mod tests {
         let hosts = ["slow", "late", "a", "b", "c"]
             .map(|name| -> Url { format!("https://{name}.example/feed").parse().unwrap() });
         let [slow, late, a, b, c] = &hosts;
-        // Four of each slow host come first, as many as a refresh lets in.
+        // Four of each slow host come first, more than may be asked at a time.
         let mut turns: Vec<_> = [slow, slow, slow, slow, late, late, late, late, a, b, c]
             .map(|host| Box::pin(pace.turn_in_refresh(host, &FeedSource)))
             .into();

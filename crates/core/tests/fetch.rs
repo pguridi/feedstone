@@ -723,7 +723,6 @@ async fn a_fetcher_for_https_has_its_own_time_limit() {
     assert_eq!(error, Some(FetchError::Timeout));
 }
 
-/// The tests of the app use this as an app without a network.
 /// The rest comes within a limit of its own, but not within that of the whole.
 #[tokio::test]
 async fn the_time_limit_covers_the_beginning_and_the_rest_together() {
@@ -745,6 +744,7 @@ async fn the_time_limit_covers_the_beginning_and_the_rest_together() {
     assert_eq!(error, Some(FetchError::Timeout));
 }
 
+/// The tests of the app use this as an app without a network.
 #[tokio::test]
 async fn without_any_time_nobody_is_asked() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

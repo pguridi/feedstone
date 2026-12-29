@@ -25,7 +25,7 @@ use super::{
 };
 
 const USER_AGENT: &str = "feedstone/0.1";
-/// For the whole fetch: every redirect, and reading the body.
+/// For the whole fetch: every redirect, a wait before the body, and reading it.
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REDIRECTS: usize = 5;
 /// Nearly all pages name their picture in the first 20 KB, and one of 13 at 285 KB.
