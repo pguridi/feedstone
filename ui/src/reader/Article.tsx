@@ -73,12 +73,13 @@ const Body = memo(function Body({ article }: { article: ArticleView }) {
 export const Header = memo(function Header({ article, titleId, changed }: { article: ArticleView; titleId?: string; changed?: ReactNode }) {
   const { t, i18n } = useTranslation();
   const { title, opening, authors, site, published, updated, wordCount, isExcerpt, pageError, missing, sources, tags } = article;
+  const titleDirection = useDirection({ Text: title || opening });
   const day = new Intl.DateTimeFormat(i18n.language, { dateStyle: "long" });
   const publishedDay = published && day.format(new Date(published));
   const updatedDay = updated && day.format(new Date(updated));
   return (
     <header className="mb-[2em]">
-      {changed ?? <h1 id={titleId} dir={useDirection({ Text: title || opening })} className={title ? "text-[1.75em] leading-[1.18] font-semibold text-balance" : "sr-only"}>
+      {changed ?? <h1 id={titleId} dir={titleDirection} className={title ? "text-[1.75em] leading-[1.18] font-semibold text-balance" : "sr-only"}>
         {articleName(title || opening, t)}
       </h1>}
       <Episode article={article} />

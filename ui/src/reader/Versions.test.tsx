@@ -308,7 +308,7 @@ test("an article that changes does not move an open comparison, and its line com
 });
 
 test("another article closes the version, and a late answer opens nothing", async () => {
-  let answer = (_view: ArticleView) => {};
+  let answer: (view: ArticleView) => void;
   const openVersion = vi.fn(() => new Promise<ArticleView>((resolve) => (answer = resolve)));
   const { update } = showReader({}, fakes({ openVersion, openArticle: async (id) => article({ ...shown, id, title: `Title ${id}` }) }));
   await screen.findByRole("heading", { name: "Title a1" });
@@ -316,7 +316,7 @@ test("another article closes the version, and a late answer opens nothing", asyn
   await userEvent.click(await screen.findByRole("menuitemradio", { name: /9:12/ }));
   update({ articleId: "a2" });
   await screen.findByRole("heading", { name: "Title a2" });
-  await act(async () => answer(old()));
+  await act(async () => answer!(old()));
   expect(screen.queryByText("The old text")).toBeNull();
   await click("See what changed");
   await screen.findByText(/^What changed from/);

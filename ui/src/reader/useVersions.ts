@@ -35,6 +35,10 @@ function readComparison(comparison: Comparison): Changes | null {
   return comparison.type === "lines" ? changesIn(comparison) : null;
 }
 
+const scrollTo = (scroller: HTMLElement, top: number) => {
+  scroller.scrollTop = top;
+};
+
 /** An old version or a comparison over the article in `surface`, and the way back to the same place. */
 export function useVersions(articleId: string, article: ArticleView | undefined, surface: RefObject<HTMLElement | null>, edge: () => number) {
   const api = useApi();
@@ -62,13 +66,13 @@ export function useVersions(articleId: string, article: ArticleView | undefined,
       const place = scroller.scrollTop;
       const follow = holdPlace(scroller, edge());
       goBack.current = () => {
-        scroller.scrollTop = place;
+        scrollTo(scroller, place);
         follow();
         if (focused instanceof HTMLElement && focused.isConnected) focused.focus({ preventScroll: true });
       };
     }
     flushSync(() => setView(next));
-    scroller.scrollTop = 0;
+    scrollTo(scroller, 0);
     if (focused) scroller.focus({ preventScroll: true });
   };
 
@@ -82,13 +86,13 @@ export function useVersions(articleId: string, article: ArticleView | undefined,
   };
 
   /** Does something with an answer, unless the user went on to something else. */
-  const ask = async <T,>(question: Promise<T>, use?: (answer: T) => void): Promise<T | undefined> => {
+  const ask = async <T,>(question: Promise<T>, then?: (answer: T) => void): Promise<T | undefined> => {
     const number = ++asked.current;
     setFailed(false);
     try {
       const answer = await question;
       if (number !== asked.current) return undefined;
-      use?.(answer);
+      then?.(answer);
       return answer;
     } catch {
       if (number === asked.current) setFailed(true);
@@ -121,7 +125,7 @@ export function useVersions(articleId: string, article: ArticleView | undefined,
     flushSync(() => setView({ ...view, at }));
     change.focus({ preventScroll: true });
     // With what stands above it still in sight.
-    scroller.scrollTop += change.getBoundingClientRect().top - edge() - scroller.clientHeight / 5;
+    scrollTo(scroller, scroller.scrollTop + change.getBoundingClientRect().top - edge() - scroller.clientHeight / 5);
   };
 
   const isOpen = view !== null;
