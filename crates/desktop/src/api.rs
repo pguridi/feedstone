@@ -617,6 +617,9 @@ pub struct FirstSync {
     pub there: u32,
     /// How many of ours the server has.
     pub shared: u32,
+    /// The IDs of those of them that were found only by their title and site, though the server has another address.
+    /// The screen lists them, because they can be two feeds with one title.
+    pub by_title: Vec<String>,
     /// How many come from the server with either choice. Give it to `chooseFirstSync` too.
     pub new: u32,
     /// The IDs of our feeds that "Bring both together" sends to the server. The screen lists them.
@@ -669,6 +672,9 @@ pub struct ServerFeeds {
     /// can tell whether they are one feed, so both are here until the user removes one.
     #[cfg_attr(test, ts(inline))]
     pub maybe_same: Vec<MaybeSame>,
+    /// Those of ours that were taken for one of the server only by title and site. If the server has another feed
+    /// there, following that one too puts both right.
+    pub by_title: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]

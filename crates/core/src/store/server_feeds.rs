@@ -71,6 +71,8 @@ pub struct Comparison {
     pub there: usize,
     /// How many of ours the server has.
     pub shared: usize,
+    /// Those of them that were found only by their title and site.
+    pub by_title: Vec<Uuid>,
     /// How many would come from the server with either choice.
     pub new: usize,
     /// Those that `FirstChoice::Both` would send.
@@ -112,6 +114,9 @@ pub struct ServerFeeds {
     /// Those that the server seems to lack, though it has one with the same title at the same site, which the user
     /// follows too. Nobody can tell whether the two are one, so both are here until the user removes one.
     pub maybe_same: Vec<MaybeSame>,
+    /// Those that were taken for one of theirs only by title and site, though it has another address there. When that
+    /// is wrong, following the one of theirs by hand puts both right.
+    pub by_title: Vec<Uuid>,
 }
 
 /// What became of a list of the server.
@@ -181,6 +186,7 @@ struct Row {
     id: i64,
     there_id: Option<FeedId>,
     there_url: Option<Url>,
+    there_title: Option<String>,
     feed: Option<Uuid>,
     state: State,
     seen_at: Option<Timestamp>,
@@ -227,7 +233,7 @@ impl Row {
 
 fn rows(conn: &Connection) -> rusqlite::Result<Vec<Row>> {
     let mut statement = conn.prepare_cached(
-        "SELECT id, there_id, there_url, feed_id, state, seen_at, taken_at, sent_at, failures, next_at
+        "SELECT id, there_id, there_url, there_title, feed_id, state, seen_at, taken_at, sent_at, failures, next_at
          FROM server_feed ORDER BY id",
     )?;
     let rows = statement.query_map([], |row| {
@@ -237,6 +243,7 @@ fn rows(conn: &Connection) -> rusqlite::Result<Vec<Row>> {
             id: row.get("id")?,
             there_id: there_id.and_then(|id| FeedId::parse(&id)),
             there_url: or_missing(row, "there_url")?.map(|Link(url)| url),
+            there_title: or_missing(row, "there_title")?,
             feed: row.get::<_, Option<Id>>("feed_id")?.map(|Id(id)| id),
             state: row.get("state")?,
             seen_at: time("seen_at")?,
@@ -571,8 +578,10 @@ impl<'a> Taking<'a> {
             // Of a feed that never came here no title is known.
             let looks_the_same = match row.feed {
                 None => was_there,
+                // The user can have given it another name there.
                 Some(feed) => looks.get(&feed).is_some_and(|look| {
-                    look.has_title(their.name.as_deref())
+                    let is_title_there = their.name.is_some() && their.name == row.there_title;
+                    (is_title_there || look.has_title(their.name.as_deref()))
                         && (was_there || look.urls.iter().any(is_there))
                 }),
             };
@@ -616,12 +625,12 @@ impl<'a> Taking<'a> {
         listed.filter_map(|row| row.feed).collect()
     }
 
-    /// Ours for one of theirs: the one in its row, unless the user follows only another spelling of it.
+    /// Ours for one of theirs: the one that is followed at this address, and then the one in its row. That one can be a
+    /// wrong match by the title, which following the right one by hand repairs.
     fn ours_of(&self, noted: Option<Uuid>, their: &ServerFeed) -> Option<Uuid> {
         let is_followed = |feed: &Uuid| self.ours.is_followed(*feed);
-        let followed = noted.filter(is_followed);
-        let other = || self.ours.at(&their.url).filter(is_followed);
-        followed.or_else(other).or(noted)
+        let at_address = self.ours.at(&their.url).filter(is_followed);
+        at_address.or(noted.filter(is_followed)).or(noted)
     }
 
     /// Notes one of theirs that belongs to what is known. False when it is new here, and nothing is noted then. `row`
@@ -671,12 +680,14 @@ impl<'a> Taking<'a> {
         row.is_listed = true;
         let is_same = row.there_id.as_ref() == Some(&their.id)
             && row.there_url.as_ref() == Some(&their.url)
+            && row.there_title == their.name
             && (row.feed, row.state) == (feed, state);
         if is_same {
             return Ok(());
         }
         row.there_id = Some(their.id.clone());
         row.there_url = Some(their.url.clone());
+        row.there_title.clone_from(&their.name);
         (row.feed, row.state) = (feed, state);
         // Only a damaged row, which was not read, can have this ID too.
         let sql = "DELETE FROM server_feed WHERE there_id = ?1 AND id <> ?2";
@@ -687,7 +698,7 @@ impl<'a> Taking<'a> {
             .prepare_cached(
                 "UPDATE server_feed SET
                      there_id = ?2, there_url = ?3, feed_id = ?4, state = ?5,
-                     seen_at = ifnull(seen_at, ?6), failures = 0, next_at = NULL
+                     seen_at = ifnull(seen_at, ?6), there_title = ?7, failures = 0, next_at = NULL
                  WHERE id = ?1",
             )?
             .execute(params![
@@ -696,7 +707,8 @@ impl<'a> Taking<'a> {
                 their.url.as_str(),
                 feed.map(Id),
                 state,
-                Time(self.now)
+                Time(self.now),
+                their.name
             ])?;
         Ok(())
     }
@@ -713,8 +725,8 @@ impl<'a> Taking<'a> {
         self.tx.prepare_cached(sql)?.execute([their.id.as_str()])?;
         self.tx
             .prepare_cached(
-                "INSERT INTO server_feed (there_id, there_url, feed_id, state, seen_at, taken_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO server_feed (there_id, there_url, feed_id, state, seen_at, taken_at, there_title)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             )?
             .execute(params![
                 their.id.as_str(),
@@ -722,7 +734,8 @@ impl<'a> Taking<'a> {
                 feed.map(Id),
                 state,
                 Time(self.now),
-                taken_at.map(Time)
+                taken_at.map(Time),
+                their.name
             ])?;
         if let Some(feed) = feed {
             let rows = self.by_feed.entry(feed).or_default();
@@ -732,6 +745,7 @@ impl<'a> Taking<'a> {
             id: self.tx.last_insert_rowid(),
             there_id: Some(their.id.clone()),
             there_url: Some(their.url.clone()),
+            there_title: their.name.clone(),
             feed,
             state,
             seen_at: Some(self.now),
@@ -1173,6 +1187,7 @@ impl Store {
         let rows = rows(&tx)?;
         let shared = rows.iter().filter(|row| row.state == State::There);
         let shared: HashSet<_> = shared.filter_map(|row| row.feed).collect();
+        let by_title = by_title(&Ours::load(&tx)?, &tx, &rows)?;
         let sendable = Sendable::load(&tx)?;
         let (to_send, unanswered) = sendable.to_send(&rows);
         let is_left_out =
@@ -1181,6 +1196,7 @@ impl Store {
             here: here.len(),
             there: feeds.feeds.len() + feeds.unusable.len(),
             shared: here.iter().filter(|feed| shared.contains(feed)).count(),
+            by_title,
             new: taken.added,
             left_out: here.iter().filter(is_left_out).count(),
             to_send,
@@ -1289,8 +1305,11 @@ impl Store {
             known_private: vec![],
             not_taken: vec![],
             maybe_same: vec![],
+            by_title: vec![],
         };
-        for row in rows(&conn)? {
+        let rows = rows(&conn)?;
+        found.by_title = by_title(&ours, &conn, &rows)?;
+        for row in rows {
             if row.is_waiting() && row.taken_at.is_none() && row.there_id.is_some() {
                 let host = row.there_url.as_ref().map_or("", host_of).to_owned();
                 let id = row.waiting_id();
@@ -1445,6 +1464,36 @@ fn by_look(
         }
     }
     found
+}
+
+/// Those of ours that the server has at another address, to which our own fetch did not lead. Only the title and the
+/// site tell then that they are one.
+fn by_title(ours: &Ours, conn: &Connection, rows: &[Row]) -> rusqlite::Result<Vec<Uuid>> {
+    let elsewhere = rows.iter().filter_map(|row| {
+        let (feed, there) = (row.feed?, row.there_url.as_ref()?);
+        let is_elsewhere = row.state == State::There
+            && ours.is_followed(feed)
+            && spelling_key(&ours.feeds[&feed].url) != spelling_key(there);
+        is_elsewhere.then_some((feed, there))
+    });
+    let mut elsewhere: Vec<_> = elsewhere.collect();
+    if elsewhere.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut leads = conn.prepare_cached("SELECT moved_to FROM fetch_state WHERE feed_id = ?1")?;
+    let mut found = vec![];
+    elsewhere.sort_unstable_by_key(|(feed, _)| *feed);
+    for (feed, there) in elsewhere {
+        let moved_to = leads.query_row([Id(feed)], |row| or_missing(row, 0));
+        let moved_to = moved_to.optional()?.flatten();
+        // Only the site of where it leads is stored.
+        let there = place(there);
+        if !moved_to.is_some_and(|Link(site)| there.is_some() && place(&site) == there) {
+            found.push(feed);
+        }
+    }
+    found.dedup();
+    Ok(found)
 }
 
 /// For each feed that the server lacks, those there with the same title at the same site, whoever is the owner.

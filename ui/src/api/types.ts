@@ -486,6 +486,11 @@ here: number, there: number,
  */
 shared: number, 
 /**
+ * The IDs of those of them that were found only by their title and site, though the server has another address.
+ * The screen lists them, because they can be two feeds with one title.
+ */
+byTitle: Array<string>, 
+/**
  * How many come from the server with either choice. Give it to `chooseFirstSync` too.
  */
 new: number, 
@@ -552,7 +557,12 @@ feed: string,
 /**
  * The IDs of up to 3 that the server has.
  */
-others: Array<string>, }>, };
+others: Array<string>, }>, 
+/**
+ * Those of ours that were taken for one of the server only by title and site. If the server has another feed
+ * there, following that one too puts both right.
+ */
+byTitle: Array<string>, };
 
 export type SyncError = ErrorCode | "needs_https" | "wrong_login" | "unknown_server" | "moved" | "no_access" | "no_secret_store" | "not_connected" | "waits";
 

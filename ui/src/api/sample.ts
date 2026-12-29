@@ -639,7 +639,7 @@ export function createSampleApi(
     compareServer: async () => {
       if (!syncServer) return fail("not_connected");
       const here = feeds.filter(({ id }) => !removed.has(id)).length;
-      return { connection: "sample", here, there: here, shared: here, new: 0, toSend: [], unanswered: [], leftOut: 0 };
+      return { connection: "sample", here, there: here, shared: here, byTitle: [], new: 0, toSend: [], unanswered: [], leftOut: 0 };
     },
     chooseFirstSync: async () => {
       if (!syncServer?.needsChoice) return fail("not_connected");
@@ -654,6 +654,7 @@ export function createSampleApi(
         knownPrivate: [],
         notTaken: [],
         maybeSame: [],
+        byTitle: [],
       },
     answerGoneFeeds: async () => 0,
     answerNewFeeds: async () => 0,

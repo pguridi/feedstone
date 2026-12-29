@@ -131,6 +131,7 @@ impl Backend {
             here: seen.here as u32,
             there: seen.there as u32,
             shared: seen.shared as u32,
+            by_title: strings(&seen.by_title),
             new: seen.new as u32,
             to_send: strings(&seen.to_send),
             unanswered: strings(&seen.unanswered),
@@ -189,6 +190,7 @@ impl Backend {
                 known_private: strings(&feeds.known_private),
                 not_taken: strings(&feeds.not_taken),
                 maybe_same: maybe_same.collect(),
+                by_title: strings(&feeds.by_title),
             }
         }))
     }

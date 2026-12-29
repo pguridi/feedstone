@@ -814,7 +814,7 @@ async fn a_list_that_is_cut_or_broken_changes_nothing() {
     two.sync().await;
     let before = two.everything();
     let body = |text: &str| ResponseTemplate::new(200).set_body_string(text);
-    let whole = json!({ "id": "feed/1", "url": A, "title": "A", "categories": [] });
+    let whole = json!({ "id": "feed/1", "url": A, "title": "Sent", "categories": [] });
     for (list, is_error) in [
         (body("[]"), true),
         (body("{}"), true),
@@ -1961,6 +1961,84 @@ async fn a_server_that_lost_most_feeds_asks_to_choose_again() {
         let urls = two.reader.urls();
         assert!((0..20).all(|n| urls.contains(&format!("https://ours{n}.example/feed"))));
     }
+}
+
+/// Posts here and comments there have one title, so they are taken for one. That is not silent, and following the
+/// other one puts both right.
+#[tokio::test]
+async fn a_wrong_match_is_named_and_repaired_by_hand() {
+    let comments = "https://a.example/comments";
+    let two = Two::new().await;
+    let posts = follow(two.store(), A, "Blog");
+    let known = two.follow(B);
+    two.reader.add(comments, "Blog", None);
+    two.reader.add(B, "B", None);
+    let seen = two.compare().await;
+    assert_eq!((seen.shared, seen.by_title), (2, vec![posts]));
+    two.choose(FirstChoice::Both).await;
+    two.sync().await;
+    assert_eq!(two.notes().by_title, [posts]);
+    assert!(two.reader.sent().is_empty());
+
+    let right = follow(two.store(), comments, "Blog");
+    two.sync().await;
+    two.sync().await;
+    assert_eq!(two.reader.sent(), [A]);
+    for feed in [posts, right, known] {
+        assert_eq!(two.state_of(feed), ["there"]);
+        assert_eq!(
+            there_url(&two, feed),
+            two.store().feed(feed).unwrap().unwrap().url.as_str()
+        );
+    }
+    assert!(two.notes().by_title.is_empty());
+}
+
+/// Where our own fetch leads there too, the title is not all that tells it.
+#[tokio::test]
+async fn a_match_to_which_our_own_fetch_leads_is_not_named() {
+    let two = Two::new().await;
+    let feed = follow(two.store(), A, "Tea");
+    let state = FetchState {
+        moved_to: Some(url("https://tea.example/")),
+        ..two.store().fetch_state(feed).unwrap()
+    };
+    two.store().set_fetch_state(feed, &state).unwrap();
+    two.reader.add("https://tea.example/feed", "Tea", None);
+    let seen = two.compare().await;
+    assert_eq!((seen.shared, seen.by_title), (1, vec![]));
+}
+
+/// The title there is another one than ours, and it is still the same when the address changes.
+#[tokio::test]
+async fn a_feed_that_was_renamed_there_stays_one_when_it_moves() {
+    let (two, [a, _, _]) = three_known().await;
+    two.reader.state().feeds[0].title = "What I call it".into();
+    two.sync().await;
+    let new = "https://a.example/real.xml";
+    two.reader.state().feeds[0].url = new.into();
+    assert_eq!(two.sync().await.taken.added, 0);
+    assert_eq!((two.followed().len(), two.notes().gone.len()), (3, 0));
+    assert_eq!(there_url(&two, a), new);
+    // With another title at the same moment nobody can tell.
+    {
+        let first = &mut two.reader.state().feeds[0];
+        (first.url, first.title) = ("https://a.example/3".into(), "Something else".into());
+    }
+    assert_eq!(two.sync().await.taken.added, 1);
+}
+
+/// Half of them is not over half.
+#[tokio::test]
+async fn half_of_the_feeds_can_go_without_a_new_choice() {
+    let two = Two::chosen(FirstChoice::Both).await;
+    for n in 0..20 {
+        two.follow(&format!("https://ours{n}.example/feed"));
+    }
+    two.sync().await;
+    two.reader.state().feeds.truncate(10);
+    two.sync().await;
+    assert_eq!(two.notes().gone.len(), 10);
 }
 
 /// A few that go are what somebody does by hand.

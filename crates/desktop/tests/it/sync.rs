@@ -419,7 +419,7 @@ fn the_user_compares_chooses_and_answers() {
     let connection = seen["connection"].take();
     let expected = json!({
         "connection": null, "here": 0, "there": 101, "shared": 0, "new": 101,
-        "toSend": [], "unanswered": [], "leftOut": 0,
+        "byTitle": [], "toSend": [], "unanswered": [], "leftOut": 0,
     });
     assert_eq!(seen, expected);
     assert_eq!(app.status()["server"]["needsChoice"], json!(true));
@@ -448,7 +448,7 @@ fn the_user_compares_chooses_and_answers() {
 
     let notes = app.call("server_feeds", json!({})).unwrap();
     assert_eq!(notes["connection"], connection);
-    for none in ["gone", "knownPrivate", "notTaken", "maybeSame"] {
+    for none in ["gone", "knownPrivate", "notTaken", "maybeSame", "byTitle"] {
         assert_eq!(notes[none], json!([]));
     }
     let waiting = notes["waiting"].as_array().unwrap();
