@@ -11,7 +11,7 @@ use rusqlite::{Connection, TransactionBehavior, ffi};
 use super::{StoreError, make_private};
 
 /// Every migration, oldest first. The database's `user_version` is how many have run. Never edit
-/// one that has been released: all of these are, and a test holds their fingerprints.
+/// one that has been released: all of these are, unless it says otherwise, and a test holds their fingerprints.
 pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("sql/001_initial.sql"),
     include_str!("sql/002_home.sql"),
@@ -29,6 +29,8 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("sql/014_pictures.sql"),
     include_str!("sql/015_owners.sql"),
     include_str!("sql/016_topics.sql"),
+    // Not released yet, so its number may still change: with its name and its place in this list.
+    include_str!("sql/017_ai.sql"),
 ];
 
 /// How many backups are kept.
@@ -224,8 +226,16 @@ mod tests {
             0xa929_b950_f671_1e11,
             0x2a2d_f016_3f14_e254,
         ];
-        let hashes: Vec<_> = MIGRATIONS.iter().map(|sql| fingerprint(sql)).collect();
+        let mut hashes: Vec<_> = MIGRATIONS.iter().map(|sql| fingerprint(sql)).collect();
+        // Until it is released, its place may change. Then its fingerprint moves into the list above.
+        hashes.remove(before_ai());
         assert_eq!(hashes, released);
+    }
+
+    /// How many migrations there are before that of the AI.
+    fn before_ai() -> usize {
+        let is_ai = |sql: &&str| sql.contains("CREATE TABLE ai_usage");
+        MIGRATIONS.iter().position(is_ai).unwrap()
     }
 
     /// SQLite drops the triggers of a table with it, so a migration that builds one anew has to write them again.
@@ -492,6 +502,23 @@ mod tests {
     }
 
     /// Whichever statement it comes in, and also when the disk is full there.
+    /// Each of `ends` in the place of that migration fails, and so do one that is broken at its end and a full disk.
+    fn changes_nothing_at(old: &Old, place: usize, mut ends: Vec<String>) {
+        let sql = MIGRATIONS[place];
+        ends.push([sql, " CREATE "].concat());
+        // The file may not grow by a single page.
+        let full_disk = "PRAGMA max_page_count = 1;";
+        ends.push([full_disk, sql].concat());
+        let conn = Connection::open(&old.path).unwrap();
+        let before = state_of(&conn);
+        for end in &ends {
+            let mut migrations = MIGRATIONS[..place].to_vec();
+            migrations.push(end);
+            assert!(Store::open_with(&old.path, &migrations).is_err());
+            assert_eq!(state_of(&conn), before);
+        }
+    }
+
     #[test]
     fn a_migration_to_016_that_ends_early_leaves_the_library_as_it_was() {
         let (old, conn) = before_topics();
@@ -500,20 +527,11 @@ mod tests {
         let sql = MIGRATIONS[15];
         let begun = "ALTER TABLE ";
         let alters = sql.match_indices(begun);
-        let mut ends: Vec<_> = alters
+        let ends: Vec<_> = alters
             .map(|(start, _)| [&sql[..start], begun].concat())
             .collect();
         assert_eq!(ends.len(), 5);
-        ends.push([sql, " CREATE "].concat());
-        // The file may not grow by a single page.
-        let full_disk = "PRAGMA max_page_count = 1;";
-        ends.push([full_disk, sql].concat());
-        for end in &ends {
-            let mut migrations = MIGRATIONS[..15].to_vec();
-            migrations.push(end);
-            assert!(Store::open_with(&old.path, &migrations).is_err());
-            assert_eq!(state_of(&conn), before);
-        }
+        changes_nothing_at(&old, 15, ends);
         drop(Store::open(&old.path).unwrap());
         // An app that does not know the migration leaves the library alone, and its backup is there.
         let older = Store::open_with(&old.path, &MIGRATIONS[..15]);
@@ -572,6 +590,40 @@ mod tests {
             };
             use_it().unwrap_or_else(|error: StoreError| panic!("{damage}: {error}"));
         }
+    }
+
+    /// Whichever statement it comes in, and also when the disk is full there.
+    #[test]
+    fn a_migration_for_the_ai_that_ends_early_leaves_the_library_as_it_was() {
+        let old = Old::new();
+        let place = before_ai();
+        drop(Store::open_with(&old.path, &MIGRATIONS[..place]).unwrap());
+        let conn = Connection::open(&old.path).unwrap();
+        let before = state_of(&conn);
+        assert_eq!(before.0, place);
+        let sql = MIGRATIONS[place];
+        let begins = "CREATE |INSERT |ALTER ";
+        let ends: Vec<_> = begins
+            .split('|')
+            .flat_map(|begun| sql.match_indices(begun))
+            .map(|(start, begun)| [&sql[..start], begun].concat())
+            .collect();
+        assert_eq!(ends.len(), 11);
+        changes_nothing_at(&old, place, ends);
+        let store = Store::open(&old.path).unwrap();
+        assert!(!store.is_ai_allowed(old.feed).unwrap());
+        assert!(
+            store
+                .ai_connections(jiff::Timestamp::now())
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(store.ai_budget().unwrap().month_limit, 5_000_000_000);
+        assert!(!store.ai_budget().unwrap().plan_in_background);
+        drop(store);
+        // An app that does not know the migration leaves the library alone.
+        let older = Store::open_with(&old.path, &MIGRATIONS[..place]);
+        assert!(matches!(older, Err(StoreError::TooNew)));
     }
 
     /// With an article and a feed from each version that people have: nobody's picture stands anywhere yet.

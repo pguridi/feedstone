@@ -839,7 +839,7 @@ fn page(conn: &Connection, sql: &str, params: impl Params) -> rusqlite::Result<(
 }
 
 /// A date as text, which sorts by time.
-struct Day(Date);
+pub(super) struct Day(pub Date);
 
 impl ToSql for Day {
     fn to_sql(&self, to: Assign) -> rusqlite::Result<()> {

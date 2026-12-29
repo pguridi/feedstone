@@ -10,7 +10,7 @@ use serde::de::IntoDeserializer;
 use serde::de::value::{Error as ValueError, StrDeserializer};
 use uuid::Uuid;
 
-use super::feeds::{change_subscription, measured};
+use super::feeds::{change_one, measured};
 use super::settings::stored;
 use super::{FeedError, Id, Store, StoreError, Time, collect_readable, or_missing, to_sql_error};
 use crate::settings::{Interval, in_use};
@@ -25,7 +25,7 @@ impl Store {
     ) -> Result<(), StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        change_subscription(
+        change_one(
             &tx,
             "UPDATE subscription SET
                  check_interval = ?3, updated_at = ?2, device_id = (SELECT id FROM device)

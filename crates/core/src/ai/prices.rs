@@ -1,6 +1,7 @@
 //! What tokens cost. All amounts are whole billionths of a dollar, and what is left over is rounded up.
 
 use jiff::civil::{Date, date};
+use serde::{Deserialize, Serialize};
 
 use super::Use;
 
@@ -13,8 +14,8 @@ pub const MOST_INPUT: u64 = 100_000;
 
 const MILLION: u128 = 1_000_000;
 
-/// For a million tokens, in billionths of a dollar.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// For a million tokens, in billionths of a dollar. The ledger stores these names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Prices {
     /// Neither from the cache nor written to it.
     pub input: u64,

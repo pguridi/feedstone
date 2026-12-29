@@ -1,6 +1,7 @@
 //! SQLite storage, and the only module that contains SQL.
 
 mod address;
+pub mod ai;
 mod articles;
 mod catalogue;
 mod counts;
@@ -123,6 +124,7 @@ impl Store {
         let store = Self::open_with(path, migrations::MIGRATIONS)?;
         // Needs the tables of every migration.
         lists::watch(&store.conn())?;
+        ai::forget_feeds(&store.conn(), Timestamp::now())?;
         Ok(store)
     }
 

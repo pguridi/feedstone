@@ -285,7 +285,7 @@ impl Store {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let before = title_of(&tx, id).optional()?;
-        change_subscription(
+        change_one(
             &tx,
             "UPDATE subscription SET
                  name = nullif(?3, ''), updated_at = ?2, device_id = (SELECT id FROM device)
@@ -380,7 +380,7 @@ impl Store {
         sql: &str,
         params: impl Params,
     ) -> Result<(), StoreError> {
-        change_subscription(&self.conn(), sql, params)
+        change_one(&self.conn(), sql, params)
     }
 
     /// The feeds the user is subscribed to, in the order they were added. Damaged ones are left
@@ -580,7 +580,8 @@ pub(super) fn start_subscription(
                  name = NULL,
                  check_interval = NULL,
                  topic = NULL,
-                 topic_at = NULL
+                 topic_at = NULL,
+                 ai_allowed = 0
              WHERE deleted_at IS NOT NULL",
         )?
         .execute(params![Id(Uuid::now_v7()), Id(feed), now])?;
@@ -670,7 +671,7 @@ fn removed_spellings(conn: &Connection, feed: Uuid) -> rusqlite::Result<Vec<Uuid
     Ok(collect_readable(removed)?.0.into_iter().flatten().collect())
 }
 
-/// `None` is until the user decides.
+/// `None` is until the user decides. AI services that were allowed for the feed are not any more.
 pub(super) fn set_private(
     conn: &Connection,
     feed: Uuid,
@@ -679,17 +680,18 @@ pub(super) fn set_private(
 ) -> rusqlite::Result<usize> {
     conn.execute(
         "UPDATE subscription SET
-             private = ?3, updated_at = ?2, device_id = (SELECT id FROM device)
+             private = ?3, ai_allowed = 0, updated_at = ?2, device_id = (SELECT id FROM device)
          WHERE feed_id = ?1",
         params![Id(feed), now, private],
     )
 }
 
-/// Unsubscribes from a feed, and does nothing for one that is not followed. Tells how many it were.
+/// Unsubscribes from a feed, and does nothing for one that is not followed. Tells how many it were. Undo does not
+/// allow AI services again.
 pub(super) fn unfollow(conn: &Connection, feed: Uuid, now: &Time) -> rusqlite::Result<usize> {
     conn.execute(
         "UPDATE subscription SET
-             deleted_at = ?2, updated_at = ?2, device_id = (SELECT id FROM device)
+             deleted_at = ?2, ai_allowed = 0, updated_at = ?2, device_id = (SELECT id FROM device)
          WHERE feed_id = ?1 AND deleted_at IS NULL",
         params![Id(feed), now],
     )
@@ -697,7 +699,7 @@ pub(super) fn unfollow(conn: &Connection, feed: Uuid, now: &Time) -> rusqlite::R
 
 /// `Store::restore_feed` for code that has the connection already.
 pub(super) fn restore_feed(conn: &Connection, id: Uuid) -> Result<(), StoreError> {
-    change_subscription(
+    change_one(
         conn,
         "UPDATE subscription SET
              updated_at = iif(deleted_at IS NULL, updated_at, ?2),
@@ -708,8 +710,8 @@ pub(super) fn restore_feed(conn: &Connection, id: Uuid) -> Result<(), StoreError
     )
 }
 
-/// `Store::change_subscription` for code that has the connection already.
-pub(super) fn change_subscription(
+/// Runs an update of one row, which must exist.
+pub(super) fn change_one(
     conn: &Connection,
     sql: &str,
     params: impl Params,

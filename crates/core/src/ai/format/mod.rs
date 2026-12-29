@@ -8,6 +8,7 @@ mod messages;
 mod responses;
 
 use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::prices::Prices;
@@ -66,8 +67,8 @@ pub struct Model {
 }
 
 /// What a model takes about its thinking. With [`Thinking::Low`] and [`Thinking::Unknown`] an answer needs
-/// room for it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// room for it. The ledger stores these names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Thinking {
     /// It never thinks, and nothing is said about it.
     Never,

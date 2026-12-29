@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use uuid::Uuid;
 
 use super::address::is_followed;
-use super::feeds::change_subscription;
+use super::feeds::change_one;
 use super::home::reopen_last_day;
 use super::{Id, Link, Store, StoreError, Time, collect_readable, or_missing};
 use crate::catalogue;
@@ -219,7 +219,7 @@ pub(super) fn give_topic(
     // An owner from the future was noted by a clock that was ahead. This one is chosen after it.
     let after = owner.and_then(|Time(owner)| owner.checked_add(SignedDuration::from_nanos(1)).ok());
     let chosen_at = Time(after.map_or(now.0, |after| now.0.max(after)));
-    change_subscription(
+    change_one(
         conn,
         "UPDATE subscription SET
              topic = ?2, topic_at = ?4, updated_at = ?3, device_id = (SELECT id FROM device)

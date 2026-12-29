@@ -246,6 +246,19 @@ pub fn days_ago(days: i64) -> Timestamp {
     Timestamp::now() - SignedDuration::from_hours(24 * days)
 }
 
+/// The migration of the AI, whatever its number.
+macro_rules! take_back_ai {
+    () => {
+        "
+    DROP TABLE ai_usage;
+    DROP TABLE ai_choice;
+    DROP TABLE ai_model;
+    DROP TABLE ai_connection;
+    DROP TABLE ai_budget;
+    ALTER TABLE subscription DROP COLUMN ai_allowed;"
+    };
+}
+
 /// The new columns of tables that existed before.
 macro_rules! take_back_16 {
     () => {
@@ -260,10 +273,10 @@ macro_rules! take_back_16 {
     };
 }
 
-/// Takes back migrations 15 and 16.
+/// Takes back migrations 15, 16 and that of the AI.
 macro_rules! take_back_15 {
     () => {
-        concat!(take_back_16!(), "DROP TABLE feed_owner;")
+        concat!(take_back_ai!(), take_back_16!(), "DROP TABLE feed_owner;")
     };
 }
 
