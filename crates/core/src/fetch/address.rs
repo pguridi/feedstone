@@ -16,10 +16,29 @@ pub fn is_public(ip: IpAddr) -> bool {
 /// Whether an address in a link is an IP address that is not public. A name can still lead to one,
 /// which only DNS can tell.
 pub(crate) fn is_private_ip(host: &Host<&str>) -> bool {
+    written_ip(host).is_some_and(|ip| !is_public(ip))
+}
+
+/// The IP address that stands in a link itself. The client never asks the resolver about it.
+pub(super) fn written_ip(host: &Host<&str>) -> Option<IpAddr> {
     match *host {
-        Host::Domain(_) => false,
-        Host::Ipv4(ip) => !is_public(ip.into()),
-        Host::Ipv6(ip) => !is_public(ip.into()),
+        Host::Domain(_) => None,
+        Host::Ipv4(ip) => Some(ip.into()),
+        Host::Ipv6(ip) => Some(ip.into()),
+    }
+}
+
+/// Whether an address belongs to this computer or the home network, so that a password may go there
+/// without encryption. Less than what is not public: 6to4 and Teredo, for example, are not, but lead
+/// over the internet to somebody.
+pub(super) fn is_local(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => {
+            // The last one is used by carriers, and by private networks such as Tailscale.
+            let is_shared = matches!(ip.octets(), [100, 64..=127, ..]);
+            ip.is_loopback() || ip.is_private() || ip.is_link_local() || is_shared
+        }
+        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
     }
 }
 

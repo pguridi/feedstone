@@ -1,17 +1,19 @@
 //! What the tests of the store share.
 
+use jiff::civil::Date;
 use jiff::{SignedDuration, Timestamp};
+use std::collections::HashMap;
 use std::fs;
 use std::ops::Range;
 use std::sync::LazyLock;
 
 use feedstone_core::blocks::{Block, BlockKind, Inline, plain_text};
 use feedstone_core::catalogue::{CatalogueFeed, feeds};
-use feedstone_core::extract::metadata::{Metadata, Origin, Sourced};
+use feedstone_core::extract::metadata::{ArticleDate, Metadata, Origin, Sourced};
 use feedstone_core::sources::Audio;
 use feedstone_core::store::{
-    Article, FeedError, FeedInfo, FeedVersion, FetchState, NewItem, NewPage, Saved, Store,
-    StoreError,
+    Article, FeedError, FeedInfo, FeedTopic, FeedVersion, FetchState, NewItem, NewPage, Saved,
+    Store, StoreError,
 };
 use rusqlite::Connection;
 use url::Url;
@@ -19,6 +21,8 @@ use uuid::Uuid;
 
 mod folder;
 pub use folder::TestFolder;
+
+pub const STORY: &str = "https://news.example/story";
 
 /// A store in its own folder, which is removed afterwards.
 pub struct TestStore {
@@ -233,15 +237,30 @@ pub fn days_ago(days: i64) -> Timestamp {
     Timestamp::now() - SignedDuration::from_hours(24 * days)
 }
 
+/// The new columns of tables that existed before.
+macro_rules! take_back_16 {
+    () => {
+        "
+    DROP TABLE interest;
+    DROP INDEX daily_pick_by_feed;
+    ALTER TABLE subscription DROP COLUMN topic;
+    ALTER TABLE subscription DROP COLUMN topic_at;
+    ALTER TABLE daily_pick DROP COLUMN reason;
+    ALTER TABLE daily_pick DROP COLUMN feed_id;
+    ALTER TABLE closed_day DROP COLUMN is_full;"
+    };
+}
+
+/// Takes back migrations 15 and 16.
 macro_rules! take_back_15 {
     () => {
-        "DROP TABLE feed_owner;"
+        concat!(take_back_16!(), "DROP TABLE feed_owner;")
     };
 }
 
 pub const BACK_TO_VERSION_14: &str = concat!(take_back_15!(), "PRAGMA user_version = 14;");
 
-/// Takes back migrations 14 and 15. The view is only there to be dropped again.
+/// Takes back migrations 14 and later. The view is only there to be dropped again.
 macro_rules! take_back_14_and_later {
     () => {
         concat!(
@@ -373,6 +392,10 @@ pub fn is_not_found<T: std::fmt::Debug>(result: Result<T, StoreError>) {
     assert!(matches!(result, Err(StoreError::NotFound)), "{result:?}");
 }
 
+pub fn is_not_allowed<T: std::fmt::Debug>(result: Result<T, StoreError>) {
+    assert!(matches!(result, Err(StoreError::NotAllowed)), "{result:?}");
+}
+
 pub fn url(link: &str) -> Url {
     Url::parse(link).unwrap()
 }
@@ -415,6 +438,95 @@ pub fn episode(link: &str, seconds: u32) -> Option<Audio> {
         url: url(link),
         seconds: Some(seconds),
     })
+}
+
+impl TestStore {
+    pub fn choose_topic(&self, feed: Uuid, topic: &'static str) {
+        let topic = FeedTopic::Chosen(topic);
+        self.store.set_feed_topic(feed, topic).unwrap();
+    }
+
+    /// Follows a feed of the catalogue, by its ID there. None of its articles is old.
+    pub fn follow_known(&self, id: &str) -> Uuid {
+        let known = catalogue_feed(id);
+        let feed = self.store.add_feed(&known.url, &known.title, None).unwrap();
+        self.never_added(feed);
+        feed
+    }
+
+    /// A new article, published so many hours ago.
+    pub fn post(&self, feed: Uuid, key: &str, hours: i64) -> Uuid {
+        self.created(published_ago(item(feed, key), hours))
+    }
+
+    /// So many new articles of a feed, named after it, all from the same hour.
+    pub fn posts(&self, feed: Uuid, hours: i64, numbers: Range<usize>) -> Vec<Uuid> {
+        let posts = numbers.map(|n| self.post(feed, &format!("{feed}-{n}"), hours));
+        posts.collect()
+    }
+
+    /// Has the story with an entry of this feed, which came from this site.
+    pub fn tells(&self, feed: Uuid, site: &str) -> Uuid {
+        self.created(NewItem {
+            link: Some(url(STORY)),
+            origin: Some(url(&format!("https://{site}/"))),
+            ..published_ago(item(feed, &format!("{site}-story")), 1)
+        })
+    }
+
+    pub fn open_home(&self, day: Date) {
+        self.store.home(Timestamp::now(), day, None).unwrap();
+    }
+
+    /// Picks an article of this feed on this day, which is done afterwards.
+    pub fn pick_once(&self, feed: Uuid, day: Date) {
+        let id = self.post(feed, &format!("{feed}-once"), 1);
+        self.open_home(day);
+        assert!(self.picks_of(day).contains_key(&id));
+        self.store.set_done(id, true).unwrap();
+    }
+
+    /// Which of two feeds with the same topic gets the only free place of a day. As far as their turns are equal
+    /// it is the second one, because its article is newer.
+    pub fn last_place(&self, day: Date, feeds: [Uuid; 2]) -> Uuid {
+        self.posts(self.follow_known("universe_today"), 1, 0..10);
+        self.open_home(day);
+        // One that is already full makes room by hand.
+        let one = "UPDATE daily_pick SET deleted_at = updated_at WHERE id = (
+            SELECT id FROM daily_pick WHERE day = ?1 AND deleted_at IS NULL LIMIT 1)";
+        assert_eq!(self.sql().execute(one, [day.to_string()]).unwrap(), 1);
+        let both = feeds.map(|feed| self.post(feed, &format!("{feed}-last"), 1));
+        self.open_home(day);
+        let picks = self.picks_of(day);
+        let place = both.iter().position(|id| picks.contains_key(id));
+        assert_eq!(picks.len(), 10);
+        feeds[place.unwrap()]
+    }
+
+    /// Damages the ID of one pick.
+    pub fn damage_a_pick(&self) {
+        self.change("UPDATE daily_pick SET id = x'02' WHERE id = (SELECT min(id) FROM daily_pick)");
+    }
+
+    /// The live picks of a day: the article, the feed whose turn it was, and the reason, as they are stored.
+    pub fn picks_of(&self, day: Date) -> HashMap<Uuid, (Option<Uuid>, Option<String>)> {
+        let sql = self.sql();
+        let picks = "SELECT article_id, feed_id, reason FROM daily_pick
+            WHERE day = ?1 AND deleted_at IS NULL";
+        let mut picks = sql.prepare(picks).unwrap();
+        let picks = picks.query_map([day.to_string()], |row| {
+            let feed: Option<[u8; 16]> = row.get(1)?;
+            let turn = (feed.map(Uuid::from_bytes), row.get(2)?);
+            Ok((Uuid::from_bytes(row.get(0)?), turn))
+        });
+        picks.unwrap().map(Result::unwrap).collect()
+    }
+}
+
+pub fn published_ago(mut item: NewItem, hours: i64) -> NewItem {
+    let at = Timestamp::now() - SignedDuration::from_hours(hours);
+    item.metadata.published = sourced(ArticleDate { at, exact: true }, Origin::Feed);
+    item
 }
 
 pub fn catalogue_feed(id: &str) -> &'static CatalogueFeed {

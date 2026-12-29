@@ -13,7 +13,9 @@ use super::feeds::{
     FetchState, add_feed, allow_host, fetch_state, forget_host, is_private, places, remove_places,
     restore_feed, set_fetch_state, set_private, start_subscription, title_of, unfollow,
 };
+use super::home::{give_turns_back, move_turns};
 use super::pictures::forget_icon;
+use super::topics::{give_topic, topic_by_hand};
 use super::{Id, Link, Store, StoreError, Time, or_missing, search};
 
 /// A feed that took the place of a stopped one, for `undo_replacement`.
@@ -24,6 +26,8 @@ pub struct Replaced {
     /// `None` when the user followed the new one already.
     came: Option<Came>,
     made_private: Option<MadePrivate>,
+    /// The picks of the old one, which count as turns of the new one since then.
+    turns: Vec<Uuid>,
 }
 
 /// That the replacement brought the new feed.
@@ -47,8 +51,9 @@ struct MadePrivate {
 /// What a removed feed had, for the Undo of its removal.
 #[derive(Clone)]
 struct Removed {
-    /// Important, full page, name, interval, since when it was followed, and private, as they are stored.
-    choices: [Value; 6],
+    /// Important, full page, name, interval, since when it was followed, private, and the topic with its time, as
+    /// they are stored.
+    choices: [Value; 8],
     /// `None` when it has to be followed again.
     deleted_at: Option<String>,
     title: String,
@@ -122,6 +127,7 @@ impl Store {
         if makes_private {
             set_private(&tx, new, Some(true), &now)?;
         }
+        let turns = move_turns(&tx, old, new, &now)?;
         unfollow(&tx, old, &now)?;
         let (added_at, at) = times(&tx, new)?;
         tx.commit()?;
@@ -130,6 +136,7 @@ impl Store {
             new,
             came: there.is_none().then_some(Came { added_at, removed }),
             made_private: makes_private.then_some(MadePrivate { before, at }),
+            turns,
         })
     }
 
@@ -138,18 +145,31 @@ impl Store {
     /// because nobody was asked whether the new feed still is the same: its words correct nothing that was saved
     /// before. One that stays followed also keeps its site and icon of now.
     pub fn undo_replacement(&self, replaced: &Replaced) -> Result<(), StoreError> {
+        self.undo(replaced, &[replaced.new], false).map(drop)
+    }
+
+    /// The new feed stays as it is when a later replacement needs it. Returns the turns that the old one has
+    /// again: see `give_turns_back`.
+    fn undo(
+        &self,
+        replaced: &Replaced,
+        holders: &[Uuid],
+        keeps_new: bool,
+    ) -> Result<Vec<Uuid>, StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = Time(Timestamp::now());
         let new = replaced.new;
         let (added_at, changed_at) = times(&tx, new)?;
         // In doubt it stays private, or an export would show it to others without a word.
-        if let Some(made) = &replaced.made_private
+        if !keeps_new
+            && let Some(made) = &replaced.made_private
             && made.at == changed_at
         {
             set_private(&tx, new, made.before, &now)?;
         }
-        if let Some(came) = &replaced.came
+        if !keeps_new
+            && let Some(came) = &replaced.came
             && came.added_at == added_at
             && unfollow(&tx, new, &now)? > 0
             && let Some(removed) = &came.removed
@@ -157,20 +177,28 @@ impl Store {
             give_back(&tx, new, removed, &now)?;
         }
         restore_feed(&tx, replaced.old)?;
+        let turns = give_turns_back(&tx, &replaced.turns, holders, replaced.old, &now)?;
         tx.commit()?;
-        Ok(())
+        Ok(turns)
     }
 
     /// Takes back one of the replacements in `done`, which has the oldest first, and forgets it when that
     /// worked. A later one may need what this one brought, and then it stays until that one is undone.
     pub fn undo_one_of(&self, done: &mut Vec<Replaced>, at: usize) -> Result<(), StoreError> {
         let one = &done[at];
-        match done[at + 1..].iter().any(|later| later.new == one.new) {
-            true => self.restore_feed(one.old)?,
-            false => self.undo_replacement(one)?,
+        // Its turns went on with whoever took the place of the new one later.
+        let mut holders = vec![one.new];
+        for later in &done[at + 1..] {
+            if holders.contains(&later.old) && !holders.contains(&later.new) {
+                holders.push(later.new);
+            }
         }
+        let keeps_new = done[at + 1..].iter().any(|later| later.new == one.new);
+        let turns = self.undo(one, &holders, keeps_new)?;
         let undone = done.remove(at);
         for later in &mut done[at..] {
+            // They are back where they came from, and not where the later one found them.
+            later.turns.retain(|turn| !turns.contains(turn));
             // It took another place, and now it is followed for itself.
             if later.new == undone.old
                 && let Some(came) = &mut later.came
@@ -209,7 +237,7 @@ fn removed(tx: &Transaction, feed: Uuid) -> Result<Option<Removed>, StoreError> 
     let state = fetch_state(tx, feed)?;
     let places = places(tx, feed)?;
     let sql = "SELECT important, full_page, name, check_interval, added_at, private,
-                      deleted_at, title, site, new_owner_at, host, port
+                      topic, topic_at, deleted_at, title, site, new_owner_at, host, port
                FROM feed JOIN subscription ON subscription.feed_id = feed.id
                LEFT JOIN allowed_host ON allowed_host.feed_id = feed.id
                WHERE feed.id = ?1";
@@ -223,6 +251,8 @@ fn removed(tx: &Transaction, feed: Uuid) -> Result<Option<Removed>, StoreError> 
                 row.get(3)?,
                 row.get(4)?,
                 row.get(5)?,
+                row.get(6)?,
+                row.get(7)?,
             ],
             deleted_at: row.get("deleted_at")?,
             title: row.get("title")?,
@@ -239,12 +269,30 @@ fn removed(tx: &Transaction, feed: Uuid) -> Result<Option<Removed>, StoreError> 
 /// Gives a feed what it had when it was removed. One that the user made private since then stays private.
 fn give_back(tx: &Transaction, feed: Uuid, was: &Removed, now: &Time) -> Result<(), StoreError> {
     let before = title_of(tx, feed)?;
-    let [important, full_page, name, interval, added_at, private] = &was.choices;
+    let [
+        important,
+        full_page,
+        name,
+        interval,
+        added_at,
+        private,
+        topic,
+        topic_at,
+    ] = &was.choices;
+    let new_owner_at: Option<String> = tx.query_row(
+        "UPDATE feed SET title = ?2, site = ?3 WHERE id = ?1 RETURNING new_owner_at",
+        params![Id(feed), was.title, was.site],
+        |row| row.get(0),
+    )?;
+    // Noted since then.
+    let new_owner_at = new_owner_at.filter(|at| was.new_owner_at.as_ref() != Some(at));
+    // A topic from before that owner stays ended, also when the clock was ahead.
     tx.execute(
         "UPDATE subscription SET
              important = ?2, full_page = ?3, name = ?4, check_interval = ?5, added_at = ?6,
-             private = iif(private = 1, 1, ?7), deleted_at = ?8,
-             updated_at = ?9, device_id = (SELECT id FROM device)
+             private = iif(private = 1, 1, ?7), topic = ?8,
+             topic_at = min(?9, coalesce(?12, ?9)), deleted_at = ?10, updated_at = ?11,
+             device_id = (SELECT id FROM device)
          WHERE feed_id = ?1",
         params![
             Id(feed),
@@ -254,14 +302,12 @@ fn give_back(tx: &Transaction, feed: Uuid, was: &Removed, now: &Time) -> Result<
             interval,
             added_at,
             private,
+            topic,
+            topic_at,
             was.deleted_at,
-            now
+            now,
+            new_owner_at
         ],
-    )?;
-    let new_owner_at: Option<String> = tx.query_row(
-        "UPDATE feed SET title = ?2, site = ?3 WHERE id = ?1 RETURNING new_owner_at",
-        params![Id(feed), was.title, was.site],
-        |row| row.get(0),
     )?;
     remove_places(tx, feed, now)?;
     for place in &was.places {
@@ -277,7 +323,7 @@ fn give_back(tx: &Transaction, feed: Uuid, was: &Removed, now: &Time) -> Result<
         allow_host(tx, feed, host, *port)?;
     }
     let mut state = was.state.clone();
-    if new_owner_at != was.new_owner_at {
+    if new_owner_at.is_some() {
         // The icon that came meanwhile may be of somebody else. The feed is read whole next time, because it names
         // its picture.
         forget_icon(tx, feed)?;
@@ -302,7 +348,8 @@ fn privacy(tx: &Transaction, feed: Uuid) -> rusqlite::Result<(Option<bool>, bool
     })
 }
 
-/// Gives a feed that was just added the choices and the places of another. They stay with that one too.
+/// Gives a feed that was just added the choices and the places of another. They stay with that one too. A topic
+/// goes along only while it counts, and from now on.
 fn pass_on(tx: &Transaction, old: Uuid, new: Uuid) -> Result<(), StoreError> {
     let before = title_of(tx, new)?;
     tx.execute(
@@ -313,6 +360,9 @@ fn pass_on(tx: &Transaction, old: Uuid, new: Uuid) -> Result<(), StoreError> {
          WHERE new.feed_id = ?2",
         params![Id(old), Id(new)],
     )?;
+    if let Some(topic) = topic_by_hand(tx, old)? {
+        give_topic(tx, new, topic, &Time(Timestamp::now()))?;
+    }
     for place in places(tx, old)? {
         tx.execute(
             "INSERT INTO folder_feed (id, folder_id, feed_id, position, updated_at, device_id)

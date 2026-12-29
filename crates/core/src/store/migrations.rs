@@ -28,6 +28,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("sql/013_versions.sql"),
     include_str!("sql/014_pictures.sql"),
     include_str!("sql/015_owners.sql"),
+    include_str!("sql/016_topics.sql"),
 ];
 
 /// How many backups are kept.
@@ -142,8 +143,9 @@ mod tests {
     use rusqlite::config::DbConfig;
     use uuid::Uuid;
 
-    use super::super::{Id, Store};
+    use super::super::{FeedTopic, Id, Store};
     use super::*;
+    use crate::home::Reason;
     use crate::test_folder::TestFolder;
 
     const ADDS_COLUMN: &str = "ALTER TABLE feed ADD COLUMN extra TEXT NOT NULL DEFAULT 'new';";
@@ -204,7 +206,7 @@ mod tests {
     /// migration, and write a new one. A new migration adds its own line.
     #[test]
     fn a_released_migration_never_changes() {
-        let released: [u64; 15] = [
+        let released: [u64; 16] = [
             0x68f0_de12_69c5_940e,
             0x8818_3723_8495_ef9f,
             0x3013_80b5_d12a_35c8,
@@ -220,6 +222,7 @@ mod tests {
             0x04ac_c874_97cb_9f82,
             0xe052_e012_5812_5048,
             0xa929_b950_f671_1e11,
+            0x2a2d_f016_3f14_e254,
         ];
         let hashes: Vec<_> = MIGRATIONS.iter().map(|sql| fingerprint(sql)).collect();
         assert_eq!(hashes, released);
@@ -465,6 +468,110 @@ mod tests {
         drop(store);
         let older = Store::open_with(&old.path, &MIGRATIONS[..14]);
         assert!(matches!(older, Err(StoreError::TooNew)));
+    }
+
+    /// What a library of version 15 has that 016 adds something to.
+    const BEFORE_TOPICS: &str = "
+        PRAGMA foreign_keys = OFF;
+        INSERT INTO article (id, first_seen, sort_date)
+            VALUES (x'0123456789abcdef0123456789abcdef', '2026-12-01T00:00:00.000000000Z',
+                '2026-12-01T00:00:00.000000000Z');
+        INSERT INTO item (feed_id, item_key, article_id, fingerprint)
+            SELECT id, 'one', x'0123456789abcdef0123456789abcdef', 0 FROM feed;
+        UPDATE subscription SET important = 1;
+        INSERT INTO daily_pick (id, article_id, day, first_day, updated_at, device_id)
+            VALUES (x'02', x'0123456789abcdef0123456789abcdef', '2026-12-27', '2026-12-27', '', x'03');
+        INSERT INTO closed_day (id, day, updated_at, device_id) VALUES (x'04', '2026-12-27', '', x'03');";
+
+    fn before_topics() -> (Old, Connection) {
+        let old = Old::new();
+        drop(Store::open_with(&old.path, &MIGRATIONS[..15]).unwrap());
+        let conn = Connection::open(&old.path).unwrap();
+        conn.execute_batch(BEFORE_TOPICS).unwrap();
+        (old, conn)
+    }
+
+    /// Whichever statement it comes in, and also when the disk is full there.
+    #[test]
+    fn a_migration_to_016_that_ends_early_leaves_the_library_as_it_was() {
+        let (old, conn) = before_topics();
+        let before = state_of(&conn);
+        assert_eq!((before.0, before.2), (15, 1));
+        let sql = MIGRATIONS[15];
+        let begun = "ALTER TABLE ";
+        let alters = sql.match_indices(begun);
+        let mut ends: Vec<_> = alters
+            .map(|(start, _)| [&sql[..start], begun].concat())
+            .collect();
+        assert_eq!(ends.len(), 5);
+        ends.push([sql, " CREATE "].concat());
+        // The file may not grow by a single page.
+        let full_disk = "PRAGMA max_page_count = 1;";
+        ends.push([full_disk, sql].concat());
+        for end in &ends {
+            let mut migrations = MIGRATIONS[..15].to_vec();
+            migrations.push(end);
+            assert!(Store::open_with(&old.path, &migrations).is_err());
+            assert_eq!(state_of(&conn), before);
+        }
+        drop(Store::open(&old.path).unwrap());
+        // An app that does not know the migration leaves the library alone, and its backup is there.
+        let older = Store::open_with(&old.path, &MIGRATIONS[..15]);
+        assert!(matches!(older, Err(StoreError::TooNew)));
+        let backup = Connection::open(old.folder.join("test.db.v15.backup")).unwrap();
+        assert_eq!(state_of(&backup), before);
+    }
+
+    /// Nobody chose topics yet, so a day that was closed stays so, and the picks say why as before.
+    #[test]
+    fn an_old_library_gets_topics() {
+        let (old, conn) = before_topics();
+        drop(conn);
+        let store = Store::open(&old.path).unwrap();
+        assert!(store.topics().unwrap().chosen.is_empty());
+        assert_eq!(store.topics().unwrap().without, [old.feed]);
+        let is_full = "SELECT is_full FROM closed_day";
+        let is_full: bool = store
+            .conn()
+            .query_row(is_full, [], |row| row.get(0))
+            .unwrap();
+        assert!(is_full);
+        let (now, day) = ("2026-12-27T12:00:00Z", "2026-12-27");
+        let home = store.home(now.parse().unwrap(), day.parse().unwrap(), None);
+        let priority = home.unwrap().priority;
+        assert_eq!(priority.len(), 1);
+        assert_eq!(priority[0].reason, Some(Reason::ImportantFeed));
+        store.set_topics(&["rust"]).unwrap();
+        store
+            .set_feed_topic(old.feed, FeedTopic::Chosen("rust"))
+            .unwrap();
+        assert_eq!(store.topics().unwrap().feeds["rust"], 1);
+    }
+
+    /// It would never open again.
+    #[test]
+    fn a_damaged_library_gets_topics_too() {
+        let damages = "
+            UPDATE daily_pick SET article_id = x'09', day = 'junk', first_day = '';
+            UPDATE closed_day SET day = 'junk';
+            UPDATE subscription SET feed_id = x'09';
+            UPDATE feed SET url = 'junk', new_owner_at = 'junk';
+            DELETE FROM article;
+            DELETE FROM feed";
+        for damage in damages.split(';') {
+            let (old, conn) = before_topics();
+            assert!(conn.execute(damage, []).unwrap() > 0);
+            drop(conn);
+            let use_it = || {
+                let store = Store::open(&old.path)?;
+                store.set_topics(&["rust"])?;
+                store.topics()?;
+                let day = "2026-12-28".parse().unwrap();
+                store.home("2026-12-28T12:00:00Z".parse().unwrap(), day, None)?;
+                store.close_day(day)
+            };
+            use_it().unwrap_or_else(|error: StoreError| panic!("{damage}: {error}"));
+        }
     }
 
     /// With an article and a feed from each version that people have: nobody's picture stands anywhere yet.

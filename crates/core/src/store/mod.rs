@@ -21,6 +21,7 @@ mod search;
 mod settings;
 mod states;
 mod stopped;
+mod topics;
 mod versions;
 
 use std::path::Path;
@@ -55,6 +56,7 @@ pub use pictures::CardPictures;
 pub use replace::Replaced;
 pub(crate) use stopped::MONTH;
 pub use stopped::{Sign, Traits};
+pub use topics::{FeedTopic, Topics};
 pub use versions::{ComparedText, History, KeptVersion, VersionInfo, Waiting, Why};
 
 /// How long `open` waits for another process that is creating the database. The same as the wait
@@ -70,7 +72,7 @@ pub enum StoreError {
     Database(#[from] rusqlite::Error),
     #[error("there is no such feed, article or folder")]
     NotFound,
-    /// A folder inside itself or too deep, an empty name, or the last place of a feed.
+    /// A folder inside itself or too deep, an empty name, the last place of a feed, or an unknown topic.
     #[error("the change is not allowed")]
     NotAllowed,
     /// For a search, which nobody waits for any more.

@@ -3,12 +3,12 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use crate::common::{TestStore, days_ago, is_not_found, item, url};
+use crate::common::{TestStore, days_ago, is_not_allowed, is_not_found, item, url};
 use crate::timing::within;
 use feedstone_core::opml::{self, MAX_FILE, OpmlError};
 use feedstone_core::search::Query;
 use feedstone_core::store::{
-    Added, Failing, FeedError, FetchState, NewFeed, Node, Outline, RemovedFolder, StoreError,
+    Added, Failing, FeedError, FetchState, NewFeed, Node, Outline, RemovedFolder,
 };
 use jiff::Timestamp;
 use rusqlite::params;
@@ -33,10 +33,6 @@ fn walk<'a>(nodes: &'a [Node], see: &mut impl FnMut(&'a Node)) {
             walk(children, see);
         }
     }
-}
-
-fn is_not_allowed<T: std::fmt::Debug>(result: Result<T, StoreError>) {
-    assert!(matches!(result, Err(StoreError::NotAllowed)), "{result:?}");
 }
 
 impl TestStore {
