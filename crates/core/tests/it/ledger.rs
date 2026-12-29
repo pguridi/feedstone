@@ -7,19 +7,20 @@ use std::thread;
 use feedstone_core::ai::Use;
 use feedstone_core::ai::format::{Model, Thinking};
 use feedstone_core::ai::prices::Prices;
+use feedstone_core::blocks::plain_text;
 use feedstone_core::fetch::Reach;
 use feedstone_core::store::ai::{
     AiConnection, AiPermission, AiSession, ChoiceState, ConnectionState, Found, JobKind, Key, MOST,
     ModelChoice, Moment, NoRoom, Outcome, PaidBy, Pause, PauseWhy, Payer, Provider, Request,
-    Reservation, Reserved, Results, Sum,
+    Reservation, Reserved, Results, Sum, TextForAi,
 };
-use feedstone_core::store::{Store, StoreError};
+use feedstone_core::store::{NewPage, Store, StoreError};
 use jiff::civil::Date;
 use jiff::{SignedDuration, Timestamp, ToSpan};
 use rusqlite::{Transaction, params};
 use uuid::Uuid;
 
-use crate::common::{Dice, TestStore, is_not_allowed, is_not_found, url};
+use crate::common::{Dice, TestStore, is_not_allowed, is_not_found, item, page, paragraph, url};
 
 const DOLLAR: u64 = 1_000_000_000;
 const KEY: Key = Key([7; 32]);
@@ -154,7 +155,8 @@ fn tokens(input: u64) -> Use {
 fn request(connection: Uuid, most: Use) -> Request<'static> {
     Request {
         connection,
-        job: JobKind::Labels,
+        job: JobKind::Test,
+        texts: &[],
         model: "a-model",
         payer: None,
         most,
@@ -260,6 +262,12 @@ impl TestStore {
         self.store.set_ai_allowed(feed, true).unwrap();
         assert!(self.allowed(feed));
         feed
+    }
+
+    /// Of a new article of a feed.
+    fn text_for_ai(&self, feed: Uuid) -> TextForAi {
+        let article = self.save(item(feed, "a"));
+        self.store.text_for_ai(article, Reach::Public).unwrap()
     }
 
     fn allowed(&self, feed: Uuid) -> bool {
@@ -867,9 +875,11 @@ fn a_feed_has_a_share_of_each_day() {
     let ai = t.openai();
     let (loud, other) = (t.new_feed("loud"), t.new_feed("other"));
     let ask = |feed, job, time| {
+        let texts = [t.text_for_ai(feed)];
         let most = Request {
             payer: Some(Payer { feed, most: 2 }),
             job,
+            texts: &texts,
             ..request(ai, dollars(1))
         };
         reserve(&t.store, &most, at(time))
@@ -1300,9 +1310,13 @@ fn a_feed_that_could_be_private_needs_the_user() {
     assert_eq!(ask(feed), AiPermission::Given);
     t.store.set_feed_private(feed, true).unwrap();
     assert_eq!(ask(feed), AiPermission::Missing);
-    // The user knows better than its address.
+    // That is about what the app shows and exports, not about an AI.
     t.store.set_feed_private(feed, false).unwrap();
-    assert_eq!(ask(feed), AiPermission::NotNeeded);
+    assert_eq!(ask(feed), AiPermission::Missing);
+    t.store.set_ai_allowed(feed, true).unwrap();
+    assert_eq!(ask(feed), AiPermission::Given);
+    t.store.set_feed_private(public, false).unwrap();
+    assert_eq!(ask(public), AiPermission::NotNeeded);
     t.store.remove_feed(public).unwrap();
     assert_eq!(ask(public), AiPermission::Missing);
     assert_eq!(ask(Uuid::now_v7()), AiPermission::Missing);
@@ -1318,6 +1332,102 @@ fn a_feed_that_is_made_private_is_not_allowed() {
     assert!(!t.allowed(feed));
     t.store.set_feed_private(feed, true).unwrap();
     assert!(!t.allowed(feed));
+}
+
+#[test]
+fn a_text_comes_only_with_the_permission() {
+    let t = TestStore::new();
+    let (feed, public) = (t.new_feed("letters"), t.new_feed("public"));
+    let (letter, open) = (t.save(item(feed, "letter")), t.save(item(public, "open")));
+    let get = |article, reach| t.store.text_for_ai(article, reach);
+    let outside = [Reach::Public, Reach::Home];
+    let text = get(open, Reach::Public).unwrap();
+    assert_eq!(text.title.as_deref(), Some("open"));
+    assert_eq!(text.text, "Text of open");
+    assert!(!text.is_private());
+    t.store.set_feed_private(feed, true).unwrap();
+    for reach in outside {
+        assert!(matches!(get(letter, reach), Err(StoreError::NotAllowed)));
+    }
+    assert!(get(letter, Reach::ThisComputer).unwrap().is_private());
+    t.store.set_ai_allowed(feed, true).unwrap();
+    for reach in outside {
+        assert!(get(letter, reach).unwrap().is_private());
+    }
+    // Also when nobody follows the feed any more.
+    t.store.remove_feed(feed).unwrap();
+    assert!(matches!(
+        get(letter, Reach::Public),
+        Err(StoreError::NotAllowed)
+    ));
+    is_not_found(get(Uuid::now_v7(), Reach::Public).map(drop));
+}
+
+/// The page is that of a public newspaper, but only the user of this feed was meant to know that it is in it.
+#[test]
+fn a_page_loaded_for_a_private_feed_is_private() {
+    let t = TestStore::new();
+    let feed = t.new_feed("letters");
+    let article = t.save(item(feed, "a"));
+    let version = t.article(article).feed_version;
+    let blocks = paragraph("The whole page".into());
+    let page = NewPage {
+        text: plain_text(&blocks),
+        blocks,
+        ..page(version)
+    };
+    assert!(t.store.save_page(article, page).unwrap());
+    t.store.set_feed_full_page(feed, true).unwrap();
+    let text = t.store.text_for_ai(article, Reach::Public).unwrap();
+    assert_eq!(text.text, "The whole page");
+    t.store.set_feed_private(feed, true).unwrap();
+    let result = t.store.text_for_ai(article, Reach::Public);
+    assert!(matches!(result, Err(StoreError::NotAllowed)));
+}
+
+/// What was allowed when the text was read can be over when it is sent.
+#[test]
+fn the_permission_is_asked_again_before_sending() {
+    let t = TestStore::new();
+    let now = at("2026-12-29T12:00:00Z");
+    let (ai, home) = (
+        t.openai(),
+        t.own("http://localhost:1/v1", Reach::ThisComputer),
+    );
+    let feed = t.new_feed("letters");
+    let article = t.save(item(feed, "a"));
+    let ask = |ai, texts: &[TextForAi]| {
+        let most = Request {
+            job: JobKind::Labels,
+            texts,
+            ..request(ai, dollars(1))
+        };
+        why_not(&t.store, &most, now)
+    };
+    let get = |reach| [t.store.text_for_ai(article, reach).unwrap()];
+    let public = get(Reach::Public);
+    assert_eq!(ask(ai, &public), None);
+    t.store.set_feed_private(feed, true).unwrap();
+    assert_eq!(ask(ai, &public), Some(NoRoom::Private));
+    // Its addresses are still whole.
+    t.store.set_ai_allowed(feed, true).unwrap();
+    assert_eq!(ask(ai, &public), Some(NoRoom::Private));
+    let allowed = get(Reach::Public);
+    assert_eq!(ask(ai, &allowed), None);
+    t.store.set_ai_allowed(feed, false).unwrap();
+    assert_eq!(ask(ai, &allowed), Some(NoRoom::Private));
+    // What was read for this computer goes nowhere else.
+    let here = get(Reach::ThisComputer);
+    assert_eq!(ask(home, &here), None);
+    assert_eq!(ask(ai, &here), Some(NoRoom::Private));
+    t.own("http://localhost:1/v1", Reach::Home);
+    assert_eq!(ask(home, &here), Some(NoRoom::Private));
+    assert_eq!(t.number("SELECT count(*) FROM ai_usage"), 3);
+    let without = Request {
+        job: JobKind::Labels,
+        ..request(ai, dollars(1))
+    };
+    is_not_allowed(t.store.reserve_ai(&without, &Nowhere, &KEY, now));
 }
 
 #[test]

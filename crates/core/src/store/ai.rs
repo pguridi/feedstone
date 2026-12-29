@@ -263,11 +263,44 @@ pub struct Payer {
     pub most: u32,
 }
 
+/// The words of an article, with the leave to give them to an AI. Only `Store::text_for_ai` makes one. It has no
+/// `Debug`, because it can be private.
+pub struct TextForAi {
+    pub title: Option<String>,
+    pub text: String,
+    is_private: bool,
+    /// Those that the text came from. It is one, but were it ever more, each of them has to allow it.
+    feeds: Vec<Uuid>,
+}
+
+impl TextForAi {
+    pub(super) fn new(
+        title: Option<String>,
+        text: String,
+        is_private: bool,
+        feeds: Vec<Uuid>,
+    ) -> Self {
+        Self {
+            title,
+            text,
+            is_private,
+            feeds,
+        }
+    }
+
+    /// Whether only the hosts of the addresses in it may stay.
+    pub fn is_private(&self) -> bool {
+        self.is_private
+    }
+}
+
 /// A request that is about to be sent.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Request<'a> {
     pub connection: Uuid,
     pub job: JobKind,
+    /// All articles that it has words of. Only the test of a connection has none.
+    pub texts: &'a [TextForAi],
     /// The one that is asked, never "Auto".
     pub model: &'a str,
     pub payer: Option<Payer>,
@@ -296,6 +329,8 @@ pub enum Reserved {
 pub enum NoRoom {
     /// It waits for the user.
     NotConnected,
+    /// The user does not allow this AI to read one of the texts, or does not any more.
+    Private,
     /// The user has to set a limit in tokens first.
     NeedsLimit,
     /// It has prices, but nobody can compute what it costs: they are absurd, or it is too long.
@@ -719,24 +754,10 @@ impl Store {
     }
 
     /// Whether the articles of a feed may go to an AI outside this computer. A feed that is private, at home, or only
-    /// could be private needs the permission of the user. One that the user marked as not private does not.
+    /// could be private needs the permission of the user, also when its mark says that it is not private: that mark
+    /// is about what the app shows and exports.
     pub fn ai_permission(&self, feed: Uuid) -> Result<AiPermission, StoreError> {
-        let conn = self.conn();
-        let hosts = allowed_hosts(&conn)?;
-        let permission = conn
-            .prepare_cached(ASKED_FEED)?
-            .query_row([Id(feed)], |row| {
-                Ok(
-                    match (row.get("allowed")?, needs_permission(row, &hosts)?) {
-                        (_, false) => AiPermission::NotNeeded,
-                        (true, true) => AiPermission::Given,
-                        (false, true) => AiPermission::Missing,
-                    },
-                )
-            })
-            .optional();
-        let permission = readable(permission)?.flatten();
-        Ok(permission.unwrap_or(AiPermission::Missing))
+        Ok(permission(&self.conn(), feed)?)
     }
 
     /// `NotAllowed` for a feed that does not need it: it could become private later, and would then be allowed
@@ -780,7 +801,8 @@ impl Store {
     }
 
     /// Counts the most that a request can use, before it is sent, and tells `results` that it begins. When there is
-    /// no room, nothing of that happens.
+    /// no room, nothing of that happens. The permission for its texts is asked once more. `NotAllowed` for a job
+    /// about articles without a text.
     pub fn reserve_ai(
         &self,
         request: &Request,
@@ -788,7 +810,8 @@ impl Store {
         key: &Key,
         at: Moment,
     ) -> Result<Reserved, StoreError> {
-        if !is_name(request.model) {
+        let lacks_text = request.job != JobKind::Test && request.texts.is_empty();
+        if !is_name(request.model) || lacks_text {
             return Err(StoreError::NotAllowed);
         }
         let mut conn = self.conn();
@@ -961,6 +984,12 @@ fn room(
     let Some(connection) = connection.filter(|one| one.state == ConnectionState::Connected) else {
         return Ok(Err(NoRoom::NotConnected));
     };
+    // One that was public when it was read still has whole addresses in it.
+    for text in request.texts {
+        if !may_read(tx, &text.feeds, connection.reach)?.is_some_and(|now| now <= text.is_private) {
+            return Ok(Err(NoRoom::Private));
+        }
+    }
     let most = request.most;
     if connection.counts_dollars() && request.has_prices && most.cost.is_none() {
         return Ok(Err(NoRoom::NoCost));
@@ -1128,11 +1157,47 @@ fn ask_before_automatic(tx: &Transaction, connection: Uuid) -> rusqlite::Result<
 const ASKED_FEED: &str = "SELECT url, private, ai_allowed = 1 AS allowed
     FROM feed JOIN subscription ON feed_id = feed.id WHERE feed.id = ?1 AND deleted_at IS NULL";
 
-/// What the user said about the feed decides. Until then its address does, and in doubt it is private.
+/// See `Store::ai_permission`.
+fn permission(conn: &Connection, feed: Uuid) -> rusqlite::Result<AiPermission> {
+    let hosts = allowed_hosts(conn)?;
+    let permission = conn
+        .prepare_cached(ASKED_FEED)?
+        .query_row([Id(feed)], |row| {
+            Ok(
+                match (row.get("allowed")?, needs_permission(row, &hosts)?) {
+                    (_, false) => AiPermission::NotNeeded,
+                    (true, true) => AiPermission::Given,
+                    (false, true) => AiPermission::Missing,
+                },
+            )
+        })
+        .optional();
+    let permission = readable(permission)?.flatten();
+    Ok(permission.unwrap_or(AiPermission::Missing))
+}
+
+/// Whether what an AI gets from these feeds is private. `None` when it may not get it at all.
+pub(super) fn may_read(
+    conn: &Connection,
+    feeds: &[Uuid],
+    reach: Reach,
+) -> rusqlite::Result<Option<bool>> {
+    let mut is_private = feeds.is_empty();
+    for feed in feeds {
+        match permission(conn, *feed)? {
+            AiPermission::NotNeeded => {}
+            AiPermission::Missing if reach != Reach::ThisComputer => return Ok(None),
+            AiPermission::Given | AiPermission::Missing => is_private = true,
+        }
+    }
+    Ok(Some(is_private))
+}
+
+/// In doubt it does. The mark of the user can only add to that, because "not private" is not about an AI.
 fn needs_permission(row: &Row, hosts: &HashSet<String>) -> rusqlite::Result<bool> {
     let Link(url) = row.get("url")?;
-    let is_private = or_missing(row, "private")?.unwrap_or_else(|| may_be_private(&url));
-    Ok(is_private || is_at_home(&url, hosts))
+    let is_marked = or_missing(row, "private")?.unwrap_or(false);
+    Ok(is_marked || is_at_home(&url, hosts) || may_be_private(&url))
 }
 
 /// Those that left their list and are nobody's choice any more.
@@ -1337,9 +1402,11 @@ mod tests {
             now: "2026-12-29T12:00:00Z".parse().unwrap(),
             today: "2026-12-29".parse().unwrap(),
         };
+        let texts = [TextForAi::new(None, String::new(), false, vec![feed])];
         let request = Request {
             connection: ai,
             job: JobKind::Labels,
+            texts: &texts,
             model: "a-model",
             payer: Some(Payer { feed, most: 9 }),
             most: Use {

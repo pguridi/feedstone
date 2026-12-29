@@ -15,6 +15,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use url::Url;
 use uuid::Uuid;
 
+use super::ai::{TextForAi, may_read};
 use super::feeds::{fetch_state, own_title, public_site, title_of};
 use super::merge::{self, BeforePage, Shown, Use};
 use super::pictures::icon_beside;
@@ -35,6 +36,7 @@ use crate::extract::metadata::{
 use crate::extract::own_words::Page;
 use crate::extract::tags::{PublisherTag, clean_tags};
 use crate::extract::words::count_words;
+use crate::fetch::Reach;
 use crate::hash::fnv1a;
 use crate::home::Reason;
 use crate::pictures::FileKey;
@@ -784,6 +786,29 @@ impl Store {
         Ok(Some(article))
     }
 
+    /// The words of an article as the reader shows them, for an AI with this reach. The permission is read in the same
+    /// moment, and without it there is no text: `NotAllowed`. An AI on this computer needs none.
+    ///
+    /// Of a story that several feeds have, only the one whose text is shown decides, also for a page that was loaded
+    /// for it. Nothing of the others is in it, so no comment of another feed, and no name or address of a feed.
+    pub fn text_for_ai(&self, article: Uuid, reach: Reach) -> Result<TextForAi, StoreError> {
+        let (stored, feeds, is_private) = {
+            let mut conn = self.conn();
+            let tx = conn.transaction()?;
+            let stored = stored(&tx, article)?.ok_or(StoreError::NotFound)?;
+            let feeds = own_feeds(&tx, stored.shown.article)?;
+            let is_private = may_read(&tx, &feeds, reach)?.ok_or(StoreError::NotAllowed)?;
+            (stored, feeds, is_private)
+        };
+        let article = stored.combine();
+        Ok(TextForAi::new(
+            article.metadata.title.map(|title| title.value),
+            plain_text(&article.blocks),
+            is_private,
+            feeds,
+        ))
+    }
+
     /// The newest articles, by `sort_date`. Damaged ones are left out: see `skipped`.
     pub fn latest(&self, limit: u32) -> Result<Vec<ArticleSummary>, StoreError> {
         let (latest, skipped) = cards(
@@ -915,6 +940,14 @@ fn save_sound(
     // A page that is not shown any more does not tell where the article leads, and the other way round.
     merge::edited(tx, article)?;
     Ok(true)
+}
+
+/// The feeds with an entry of this one article, and not of its group.
+fn own_feeds(conn: &Connection, article: Uuid) -> rusqlite::Result<Vec<Uuid>> {
+    let mut feeds =
+        conn.prepare_cached("SELECT DISTINCT feed_id FROM item WHERE article_id = ?1")?;
+    let feeds = feeds.query_map([Id(article)], |row| Ok(row.get::<_, Id>(0)?.0))?;
+    feeds.collect()
 }
 
 /// What is stored about an article, before it is combined.
