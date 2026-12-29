@@ -31,7 +31,7 @@ function DropdownMenuTrigger({
 
 /** With large letters a menu can need more room than there is beside its button. */
 const FITS =
-  "max-h-(--radix-dropdown-menu-content-available-height) max-w-(--radix-dropdown-menu-content-available-width) min-w-[min(8rem,var(--radix-dropdown-menu-content-available-width))] overflow-x-hidden overflow-y-auto wrap-anywhere hyphens-auto"
+  "max-h-(--radix-dropdown-menu-content-available-height) max-w-(--radix-dropdown-menu-content-available-width) min-w-[min(8rem,var(--radix-dropdown-menu-content-available-width))] overflow-x-hidden overflow-y-auto wrap-anywhere"
 
 function DropdownMenuContent({
   className,
@@ -237,8 +237,11 @@ function DropdownMenuSubContent({
     <DropdownMenuPrimitive.SubContent
       data-slot="dropdown-menu-sub-content"
       className={cn(
-        "z-50 origin-(--radix-dropdown-menu-content-transform-origin) rounded-md border bg-popover p-1 text-popover-foreground shadow-lg data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95",
+        "z-50 origin-(--radix-dropdown-menu-content-transform-origin) rounded-md border bg-popover p-[min(0.25rem,4px)] text-popover-foreground shadow-lg data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95",
         FITS,
+        // It has only the room beside the first menu. A long word gets a hyphen there, a short one has a line of its own.
+        // For the same reason its padding does not grow with the letters.
+        "**:data-[slot=dropdown-menu-radio-item]:pr-[min(0.5rem,8px)] hyphens-auto [hyphenate-limit-chars:8_4_4] [-webkit-hyphenate-limit-after:4] [-webkit-hyphenate-limit-before:4]",
         surface.className,
         className
       )}

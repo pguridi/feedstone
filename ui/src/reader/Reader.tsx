@@ -190,7 +190,7 @@ export function Reader({ articleId, actions, onBack, onOtherText }: ComponentPro
         style={colours.style}
         // The scroll padding keeps a focused link clear of its address, as the one above does of the toolbar.
         // `keepPlace` replaces overflow-anchor, which WebKit may lack.
-        className={cn(colours.className, "group/reader relative flex h-full min-w-0 flex-col scroll-pb-12 overflow-y-auto bg-background [overflow-anchor:none] text-foreground outline-none")}
+        className={cn(colours.className, "group/reader @container relative flex h-full min-w-0 flex-col scroll-pb-12 overflow-y-auto bg-background [overflow-anchor:none] text-foreground outline-none")}
       >
         {/* Its line shows that the article has the focus: a frame around everything would be loud. */}
         <div ref={toolbar} className="@container sticky top-0 z-10 flex shrink-0 flex-wrap items-center gap-1 border-b border-transparent bg-background px-3 py-2 group-focus-visible/reader:border-ring/60">

@@ -67,6 +67,8 @@
 @theme inline {
   /* Below it the player keeps to what fits in one row. */
   --container-player: 24rem;
+  /* With large letters: an article then has less padding, and Play no icon, so that the words have room. */
+  --container-narrow: 12rem;
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --color-background: var(--background);

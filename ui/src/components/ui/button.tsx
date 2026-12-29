@@ -29,8 +29,8 @@ const buttonVariants = cva(
         "icon-sm": "size-8",
         "icon-lg": "size-10",
       },
-      /** With large letters in a narrow place, a long name then has more lines. */
-      wraps: { true: "h-auto max-w-full whitespace-normal" },
+      /** With large letters in a narrow place, a long name then has more lines. Its words stay whole, also in an article. */
+      wraps: { true: "h-auto max-w-full wrap-break-word whitespace-normal" },
     },
     compoundVariants: [
       { wraps: true, size: "sm", className: "min-h-8 py-1" },

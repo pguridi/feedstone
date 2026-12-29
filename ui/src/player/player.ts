@@ -42,6 +42,7 @@ type Place = Parameters<Api["savePosition"]>;
 /**
  * Tells Rust the places one after the other, because it works on several at once, and an older one could end
  * as the last. While one is on its way, a newer place takes the turn of the notes and saves that it replaces.
+ * One that never gets an answer stops all after it: with a time limit its late answer could overtake a newer one.
  */
 function createPlaces(api: Api) {
   let waiting: { isNote: boolean; place: Place }[] = [];

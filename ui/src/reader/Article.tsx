@@ -52,7 +52,7 @@ export function Sheet({ article, reading, actions, children }: Omit<Props, "titl
   const context = useMemo(() => ({ ...describeArticle(article), ...actions }), [article, actions]);
   return (
     <ArticleContext value={context}>
-      <div className="grow px-7 pt-6 pb-24">
+      <div className="grow px-7 pt-6 pb-24 @max-narrow:px-4">
         <article
           lang={article.language ?? undefined}
           dir={context.direction}
