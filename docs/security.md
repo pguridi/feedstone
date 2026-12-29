@@ -49,6 +49,7 @@ The living threat model. A change to a defence here needs the owner's approval. 
 - Another program of the same user can keep feedstone from starting, by holding its lock, and can write a file that starts something at login under our name. It could also delete the data or start programs without us.
 - The search for movies that name other files does not find every broken one. macOS followed none of those that are known to pass.
 - A compromised UI could see a key while it is being typed, or leak what is on screen by adding a feed with a crafted URL.
+- With thumbnails, a script in the UI can choose which articles are asked for, and when. With a feed of its own it could send out small amounts of data that way: which of its articles are asked for is the message, within the limits under "Privacy". This is close to risks that are accepted already, but it is a new way.
 
 ## Rules for later features
 
@@ -61,3 +62,7 @@ Any AI with tools or side effects needs a new security review, and must ask the 
 ## Privacy
 
 No telemetry. Hacker News points are looked up only for items that came from Hacker News, so reading history is not sent there. **[call]**
+
+**Thumbnails of other articles are loaded when the user scrolls to them.** For the 20 newest articles of each feed and for saved ones a site learns nothing of that kind: theirs are loaded only in the background, and wait for it also when it is late. For any other article the host of its picture can learn that somebody at this address scrolled to it, and when. So can the site of the article, when its page is asked for a picture. A card can show an old article of one feed whose story is new in another. Then the site of the old one can learn of it. A feed chooses the dates of its articles, and so which of them count as its newest. "Pictures in lists" off stops both, also between a page and its picture.
+
+The UI only names cards, at most 50 for each call. Rust loads only for cards of followed feeds, by the same rules as in the background. For what is in view it asks at most 200 times in a minute, and in 24 hours 3,000 times or 400 MB, 600 times or 100 MB for one feed, and 1,000 times for one host. Pages of articles count like pictures. **These limits come on top of those of the background.** They are in the database, so they hold after a restart. A request that is redirected counts once, for the host that was named and the one that answered; the hosts in between are not counted.
