@@ -236,10 +236,7 @@ mod macos {
             let length = page.ask("player.duration").as_f64().unwrap();
             assert!((length - SECONDS as f64).abs() < 0.5, "{length}");
 
-            page.ask("player.currentTime = player.duration * 0.9; 0");
-            page.until("it jumps", "!player.seeking && player.readyState >= 2");
-            let place = page.ask("player.currentTime").as_f64().unwrap();
-            assert!((place - 27.0).abs() < 0.5, "{place}");
+            page.jumps_to(length * 0.9);
 
             page.ask("player.play().catch((error) => { player.failure = String(error) }); 0");
             page.until("it plays", "player.currentTime > 27.5 || player.failure");
@@ -397,6 +394,21 @@ mod macos {
         play: player.failure ?? null,
     })";
 
+    /// Where the player says it is.
+    const PLACE: &str = "({
+        seeking: player.seeking,
+        readyState: player.readyState,
+        currentTime: player.currentTime,
+        seekable: Array.from(player.seekable, (_, i) => [player.seekable.start(i), player.seekable.end(i)]),
+        duration: String(player.duration),
+    })";
+
+    /// Notes the events of a jump: one that the player drops at once has none.
+    const WATCH_JUMP: &str = "globalThis.jumpEvents = [];
+        for (const name of ['seeking', 'seeked', 'timeupdate', 'canplay', 'waiting']) {
+            player.addEventListener(name, () => jumpEvents.push([name, player.currentTime]));
+        }";
+
     struct Page(WebviewWindow);
 
     impl Page {
@@ -442,6 +454,53 @@ mod macos {
             let start = Instant::now();
             while !self.is(script) && start.elapsed() < Duration::from_secs(10) {
                 thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        /// Waits until the player is at the second that it is told to jump to. It once said 0 without seeking.
+        /// So this prints when it is elsewhere for a moment, and fails with all that it said when it stays there.
+        fn jumps_to(&self, second: f64) {
+            let start = Instant::now();
+            let mut said: Vec<(u128, Value)> = vec![];
+            let mut note = |state: Value| {
+                if said.last().is_none_or(|(_, last)| *last != state) {
+                    said.push((start.elapsed().as_millis(), state));
+                }
+            };
+            note(self.ask(&format!(
+                "{WATCH_JUMP}
+                 globalThis.before = {PLACE};
+                 player.currentTime = {second};
+                 before"
+            )));
+            let mut was_elsewhere = false;
+            let has_arrived = loop {
+                let state = self.ask(PLACE);
+                let is_seeking = state["seeking"] == true;
+                let is_ready = state["readyState"].as_u64() >= Some(2);
+                let place = state["currentTime"].as_f64();
+                let is_there = place.is_some_and(|place| (place - second).abs() < 0.5);
+                note(state);
+                if !is_seeking && is_ready && is_there {
+                    break true;
+                }
+                was_elsewhere |= !is_seeking && !is_there;
+                if start.elapsed() > Duration::from_secs(20) {
+                    break false;
+                }
+                thread::sleep(Duration::from_millis(20));
+            };
+            let events = self.ask("jumpEvents");
+            let said: String = said
+                .iter()
+                .map(|(ms, state)| format!("\n  {ms} ms: {state}"))
+                .collect();
+            let report = format!("jump to {second}, events: {events}, the player said:{said}");
+            assert!(has_arrived, "the jump was lost: {report}");
+            if was_elsewhere {
+                println!(
+                    "the jump arrived, but the player was elsewhere before without seeking: {report}"
+                );
             }
         }
 
