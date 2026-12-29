@@ -100,9 +100,9 @@ struct Tools {
     pace: Arc<Pace>,
     now: Box<dyn Fn() -> Timestamp + Send + Sync>,
     places: Arc<Places>,
-    /// Until when what is in view asks nothing of a host, because it had a problem and named no time. Each rest is
-    /// a run, so a run cannot remember it.
-    left_alone: Mutex<HashMap<Host, Timestamp>>,
+    /// The hosts of which what is in view asks nothing for a while, because they had a problem and named no time.
+    /// Each rest is a run, so a run cannot remember it.
+    left_alone: Mutex<HashMap<Host, LeftAlone>>,
 }
 
 #[derive(Default)]
@@ -719,7 +719,7 @@ impl<'a> Run<'a> {
                 let asker = Asker {
                     room: self.room.clone(),
                     feed: job.feed(),
-                    is_icon,
+                    article: job.article(),
                     place,
                     tried: vec![],
                     misses: Misses::default(),
@@ -1007,26 +1007,78 @@ impl Tools {
         (self.now)()
     }
 
-    fn left_alone(&self) -> MutexGuard<'_, HashMap<Host, Timestamp>> {
+    fn left_alone(&self) -> MutexGuard<'_, HashMap<Host, LeftAlone>> {
         self.left_alone
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// What is in view asks nothing of the host of this address for a while. Not needed when it wants a pause
+    /// Notes what an answer says about whether what is in view may ask on. Not needed for a host that wants a pause
     /// itself.
-    fn leave_alone(&self, url: &Url) {
+    fn note_problem(&self, asked: &Url, answered: &Url, status: u16, feed: Uuid) {
         let now = self.now();
         let mut hosts = self.left_alone();
-        hosts.retain(|_, until| !has_come(Some(*until), now, LEFT_ALONE));
-        if !self.pace.is_paused(url, None) {
-            hosts.insert(Host::of(url), now + LEFT_ALONE);
+        hosts.retain(|_, host| host.is_left(now));
+        let [asked, answered] = [asked, answered].map(Host::of);
+        let leads_on = asked != answered;
+        for (host, is_middle) in [(answered, false)]
+            .into_iter()
+            .chain(leads_on.then_some((asked, true)))
+        {
+            match status {
+                // Many feeds may use the one that only led there.
+                429 | 500.. if self.pace.is_host_paused(&host, None) => {}
+                429 if !is_middle => {
+                    hosts.entry(host).or_default().for_all = Some(now + LEFT_ALONE)
+                }
+                429 | 500.. => hosts.entry(host).or_default().fail(feed, now),
+                _ => {
+                    if let Some(host) = hosts.get_mut(&host) {
+                        host.failures.clear();
+                    }
+                }
+            }
         }
     }
 
-    fn is_left_alone(&self, host: &Host) -> bool {
-        let until = self.left_alone().get(host).copied();
-        !has_come(until, self.now(), LEFT_ALONE)
+    fn is_left_alone(&self, host: &Host, feed: Uuid) -> bool {
+        let now = self.now();
+        self.left_alone().get(host).is_some_and(|host| {
+            LeftAlone::holds(host.for_all, now)
+                || LeftAlone::holds(host.for_feeds.get(&feed).copied(), now)
+        })
+    }
+}
+
+/// Until when a host is left alone. As in a run, one feed may name what is broken, and others not.
+#[derive(Default)]
+struct LeftAlone {
+    for_all: Option<Timestamp>,
+    for_feeds: HashMap<Uuid, Timestamp>,
+    /// The feeds for which it failed since it answered.
+    failures: HashSet<Uuid>,
+}
+
+impl LeftAlone {
+    fn holds(until: Option<Timestamp>, now: Timestamp) -> bool {
+        !has_come(until, now, LEFT_ALONE)
+    }
+
+    fn fail(&mut self, feed: Uuid, now: Timestamp) {
+        self.for_feeds.insert(feed, now + LEFT_ALONE);
+        self.failures.insert(feed);
+        if self.failures.len() >= BROKEN {
+            self.for_all = Some(now + LEFT_ALONE);
+        }
+    }
+
+    /// Whether anything is left to remember. A failure counts for as long as its feed waits.
+    fn is_left(&mut self, now: Timestamp) -> bool {
+        self.for_feeds
+            .retain(|_, until| Self::holds(Some(*until), now));
+        self.failures
+            .retain(|feed| self.for_feeds.contains_key(feed));
+        Self::holds(self.for_all, now) || !self.for_feeds.is_empty()
     }
 }
 
@@ -1139,13 +1191,14 @@ impl Room {
             || asked.full_feeds.contains(&feed)
             || !is_icon && (asked.is_day_full || asked.full_hosts.contains(host))
             || self.paused.contains(host)
-            || self.is_held(host)
+            || self.is_held(host, feed)
             || (asked.hosts.get(host)).is_some_and(|host| host.is_closed_for(feed))
     }
 
     /// Whether a host wants a pause, or is left alone for a while.
-    fn is_held(&self, host: &Host) -> bool {
-        self.tools.pace.is_host_paused(host, None) || self.in_view && self.tools.is_left_alone(host)
+    fn is_held(&self, host: &Host, feed: Uuid) -> bool {
+        self.tools.pace.is_host_paused(host, None)
+            || self.in_view && self.tools.is_left_alone(host, feed)
     }
 
     fn place(self: &Arc<Self>, host: &Host, feed: Uuid, is_icon: bool) -> Result<Place, Closed> {
@@ -1252,7 +1305,8 @@ type Make = fn(&[u8]) -> Option<Small>;
 struct Asker {
     room: Arc<Room>,
     feed: Uuid,
-    is_icon: bool,
+    /// `None` for an icon.
+    article: Option<Uuid>,
     /// For the first request.
     place: Option<Place>,
     /// The pictures that were asked for.
@@ -1261,6 +1315,10 @@ struct Asker {
 }
 
 impl Asker {
+    fn is_icon(&self) -> bool {
+        self.article.is_none()
+    }
+
     async fn find(mut self, job: &Job) -> Found {
         let made = match job {
             Job::Icon(job) => self.icon(job).await,
@@ -1420,7 +1478,7 @@ impl Asker {
         let place = match self.place.take().filter(|place| place.host == host) {
             Some(place) => place,
             None => {
-                let place = self.room.wait(&host, self.feed, self.is_icon).await;
+                let place = self.room.wait(&host, self.feed, self.is_icon()).await;
                 place.ok_or(Miss::PutOff)?
             }
         };
@@ -1430,7 +1488,7 @@ impl Asker {
             false => None,
         };
         // It may have said so while this waited.
-        if self.room.is_held(&host) {
+        if self.room.is_held(&host, self.feed) {
             return Err(Miss::PutOff);
         }
         let counted = blocking(|| self.start(url, max_bytes as u64));
@@ -1438,7 +1496,7 @@ impl Asker {
         let Some(counted) = counted else {
             return Err(Miss::PutOff);
         };
-        self.room.asked().pages += usize::from(is_page && !self.is_icon);
+        self.room.asked().pages += usize::from(is_page && !self.is_icon());
         let read = Arc::new(AtomicU64::new(0));
         let request = Request {
             url: url.clone(),
@@ -1455,15 +1513,12 @@ impl Asker {
             .map_err(|error| self.fail(error))?;
         // Only a redirect may lead home, and says nothing about the host. An icon has a few more candidates, maybe
         // there.
-        let leads_home = self.is_icon && matches!(answer, Err(FetchError::BlockedAddress));
+        let leads_home = self.is_icon() && matches!(answer, Err(FetchError::BlockedAddress));
         let (answer, heard) = match answer {
             Ok(answer) => {
                 pace.heard(url, &answer, began);
                 pace.heard_from_outside();
-                if matches!(answer.status, 429 | 500..) {
-                    self.room.tools.leave_alone(url);
-                    self.room.tools.leave_alone(&answer.final_url);
-                }
+                (self.room.tools).note_problem(url, &answer.final_url, answer.status, self.feed);
                 match answer.status {
                     200..=299 => (Ok(answer), Heard::Answer),
                     429 => {
@@ -1471,7 +1526,7 @@ impl Asker {
                         (Err(Miss::Failed), Heard::Broken)
                     }
                     // The site may only have lost this one. When it has too much to do, it says 503.
-                    500 if self.is_icon && !is_page => (Err(Miss::Failed), Heard::BrokenFile),
+                    500 if self.is_icon() && !is_page => (Err(Miss::Failed), Heard::BrokenFile),
                     500.. => (Err(Miss::Failed), Heard::Broken),
                     _ => (Err(Miss::Nothing), Heard::Answer),
                 }
@@ -1494,17 +1549,22 @@ impl Asker {
         answer
     }
 
-    /// Writes the request down, or notes what is full. The user may have turned off the pictures or left the feed
-    /// since the job began.
+    /// Writes the request down, or notes what is full. Since the job began, the user may have turned off the
+    /// pictures, left the feed or saved the article.
     fn start(&self, url: &Url, most: u64) -> Result<Option<i64>, StoreError> {
         let (store, now) = (&self.room.tools.store, self.room.tools.now());
-        let is_off = !self.is_icon && !store.settings()?.list_pictures;
-        if is_off || !store.follows(self.feed)? {
+        if let Some(article) = self.article
+            && (!store.settings()?.list_pictures
+                || self.room.in_view && store.is_for_background(article)?)
+        {
+            return Ok(None);
+        }
+        if !store.follows(self.feed)? {
             return Ok(None);
         }
         let purpose = match url.host_str() {
             Some(host) if self.room.in_view => Purpose::InView(host),
-            Some(host) if !self.is_icon => Purpose::Background(host),
+            Some(host) if !self.is_icon() => Purpose::Background(host),
             _ => Purpose::Icon,
         };
         let request = store.start_request(self.feed, purpose, most, now)?;

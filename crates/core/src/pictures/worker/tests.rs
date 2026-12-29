@@ -532,7 +532,7 @@ impl App {
         Asker {
             room: room.clone(),
             feed,
-            is_icon: true,
+            article: None,
             place: None,
             tried: vec![],
             misses: Misses::default(),
@@ -2724,4 +2724,189 @@ async fn the_same_screen_gets_its_pictures_when_it_is_told_again_after_being_off
     app.web.state().is_offline = false;
     app.see(&all[..5]).await;
     assert_eq!(app.with_picture(&all), 5);
+}
+
+/// Feeds whose pictures all are on `cdn.example`, which breaks with this status for all of the `bad` ones.
+struct Shared {
+    app: App,
+    /// An old article of each.
+    bad: Vec<Uuid>,
+    /// Old articles of another feed.
+    good: Vec<Uuid>,
+}
+
+impl Shared {
+    async fn new(bad: usize, status: u16) -> Shared {
+        let app = App::new().await;
+        let feeds = app.follow_all("bad", bad).await;
+        let other = app.follow_with_icon("good.example").await;
+        let bad = (0..).zip(feeds).map(|(n, feed)| {
+            let (link, picture) = (
+                format!("bad{n}.example/1"),
+                format!("cdn.example/bad{n}.png"),
+            );
+            let old = app.pictured(feed, &link, &picture, Reply::status(status));
+            app.bury(feed, &format!("bad{n}.example"));
+            old
+        });
+        let bad = bad.collect();
+        let good = (0..10).map(|n| {
+            let (link, picture) = (format!("good.example/{n}"), format!("cdn.example/{n}.png"));
+            app.pictured(other, &link, &picture, photo(n))
+        });
+        let good = good.collect();
+        app.bury(other, "good.example");
+        app.web.asked();
+        Shared { app, bad, good }
+    }
+}
+
+/// Many feeds have their pictures on one CDN.
+#[tokio::test]
+async fn one_bad_picture_on_a_shared_host_costs_another_feed_nothing_in_view() {
+    for status in [500, 502, 503] {
+        let Shared { app, bad, good } = Shared::new(1, status).await;
+        app.see(&bad).await;
+        app.see(&good).await;
+        assert_eq!(app.with_picture(&good), 10, "{status}");
+    }
+}
+
+#[tokio::test]
+async fn one_hostile_feed_cannot_close_a_shared_host_for_the_view() {
+    let app = App::new().await;
+    let evil = app.follow_with_icon("evil.example").await;
+    let feed = app.follow_with_icon("good.example").await;
+    let bad: Vec<_> = (0..10)
+        .map(|n| {
+            let (link, picture) = (
+                format!("evil.example/{n}"),
+                format!("cdn.example/bad{n}.png"),
+            );
+            app.pictured(evil, &link, &picture, Reply::status(503))
+        })
+        .collect();
+    app.bury(evil, "evil.example");
+    let good: Vec<_> = (0..10)
+        .map(|n| {
+            let (link, picture) = (format!("good.example/{n}"), format!("cdn.example/{n}.png"));
+            app.pictured(feed, &link, &picture, photo(n))
+        })
+        .collect();
+    app.bury(feed, "good.example");
+    for n in 0..5 {
+        app.see(&bad[n..=n]).await;
+        app.see(&bad[n + 5..n + 6]).await;
+        assert_eq!(
+            app.web.count("cdn.example/bad"),
+            n + 1,
+            "once in 15 minutes"
+        );
+        app.see(&good[n..=n]).await;
+        assert_eq!(app.with_picture(&good), n + 1);
+        app.wait(SignedDuration::from_mins(16));
+    }
+}
+
+#[tokio::test]
+async fn a_host_that_breaks_for_three_feeds_is_closed_for_all_in_view_and_opens_again() {
+    let Shared { app, bad, good } = Shared::new(3, 502).await;
+    for one in 0..3 {
+        app.see(&bad[one..=one]).await;
+    }
+    app.web.asked();
+    app.see(&good[..2]).await;
+    app.wait(SignedDuration::from_mins(14));
+    app.see(&good[..2]).await;
+    assert!(app.web.asked().is_empty());
+    app.wait(SignedDuration::from_mins(2));
+    app.see(&good[..2]).await;
+    assert_eq!(app.with_picture(&good), 2);
+}
+
+/// As in a run: they have to be in a row.
+#[tokio::test]
+async fn an_answer_in_between_keeps_a_shared_host_open_for_the_view() {
+    let Shared { app, bad, good } = Shared::new(4, 500).await;
+    app.see(&bad[..1]).await;
+    app.see(&bad[1..2]).await;
+    app.see(&good[..1]).await;
+    app.see(&bad[2..3]).await;
+    app.see(&bad[3..]).await;
+    app.see(&good[1..3]).await;
+    assert_eq!(app.with_picture(&good), 3);
+}
+
+#[tokio::test]
+async fn what_the_background_hears_closes_a_shared_host_by_the_same_rule() {
+    for (count, status, expected) in [(1, 503, 10), (2, 500, 10), (3, 503, 0), (1, 429, 0)] {
+        let app = App::new().await;
+        let feeds = app.follow_all("bad", count).await;
+        let other = app.follow_with_icon("good.example").await;
+        for (n, feed) in feeds.into_iter().enumerate() {
+            let (link, picture) = (
+                format!("bad{n}.example/1"),
+                format!("cdn.example/bad{n}.png"),
+            );
+            app.pictured(feed, &link, &picture, Reply::status(status));
+        }
+        app.work().await;
+        let good: Vec<_> = (0..10)
+            .map(|n| {
+                let (link, picture) = (format!("good.example/{n}"), format!("cdn.example/{n}.png"));
+                app.pictured(other, &link, &picture, photo(n))
+            })
+            .collect();
+        app.bury(other, "good.example");
+        app.see(&good).await;
+        assert_eq!(app.with_picture(&good), expected, "{count} {status}");
+    }
+}
+
+#[tokio::test]
+async fn too_many_requests_close_a_shared_host_for_all_in_view() {
+    let Shared { app, bad, good } = Shared::new(1, 429).await;
+    app.see(&bad).await;
+    app.see(&good).await;
+    assert_eq!(app.web.asked(), ["cdn.example/bad0.png"]);
+    app.wait(SignedDuration::from_mins(16));
+    app.see(&good).await;
+    assert_eq!(app.with_picture(&good), 10);
+}
+
+/// The host in the middle did not say it, and many feeds may use it.
+#[tokio::test]
+async fn a_shared_host_that_leads_to_a_hostile_one_stays_open_for_other_feeds() {
+    let Shared { app, bad, good } = Shared::new(1, 429).await;
+    let to_evil = Reply::to("http://evil.example/a.png");
+    app.web.put("cdn.example/bad0.png", to_evil);
+    app.web.put("evil.example/a.png", Reply::status(429));
+    app.see(&bad).await;
+    assert_eq!(app.web.count("evil.example"), 1);
+    app.see(&good).await;
+    assert_eq!(app.with_picture(&good), 10);
+}
+
+/// From then on the background loads it, and its site must not learn that the user looks at it.
+#[tokio::test]
+async fn an_article_that_is_saved_meanwhile_is_asked_no_more_in_view() {
+    let app = App::new().await;
+    let feed = app.follow_with_icon("news.example").await;
+    let page = Reply::page("<meta property=og:image content=/page.png>");
+    app.web.put("news.example/page", page.held());
+    app.web.put("news.example/page.png", photo(1));
+    let with_page = app.article(feed, "http://news.example/page", None);
+    // It waits for the page, because it is on the same host.
+    let waits = app.pictured(feed, "news.example/2", "news.example/2.png", photo(2));
+    let other = app.pictured(feed, "news.example/3", "news.example/3.png", photo(3));
+    app.bury(feed, "news.example");
+    let saves = async {
+        app.web.until_asked("news.example/page", 1).await;
+        app.store.set_saved(with_page, true).unwrap();
+        app.store.set_saved(waits, true).unwrap();
+        app.web.release();
+    };
+    let cards = [with_page, waits, other];
+    tokio::join!(app.see(&cards), saves);
+    assert_eq!(app.web.asked(), ["news.example/page", "news.example/3.png"]);
 }

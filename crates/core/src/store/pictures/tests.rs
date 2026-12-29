@@ -2408,3 +2408,24 @@ fn an_address_that_many_old_articles_share_is_a_logo_too() {
     );
     assert!(wanted.contains(&"https://a.example/43.png".to_owned()));
 }
+
+/// While it waits, newer ones may go, or the feed may bring it again.
+#[test]
+fn what_is_saved_or_becomes_one_of_the_newest_is_for_the_background() {
+    let t = TestStore::new();
+    let feed = t.news();
+    let all = t.save_many(feed, 21);
+    let is = |article| t.is_for_background(article).unwrap();
+    assert!(!is(all[0]));
+    assert!(is(all[1]) && is(all[20]));
+    t.set_saved(all[0], true).unwrap();
+    assert!(is(all[0]));
+    t.set_saved(all[0], false).unwrap();
+    assert!(!is(all[0]));
+    let later = "UPDATE article SET sort_date = '2999-01-01T00:00:00.000000000Z' WHERE id = ?1";
+    t.conn().execute(later, [Id(all[0])]).unwrap();
+    assert!(is(all[0]));
+    assert!(!is(all[1]));
+    t.remove_feed(feed).unwrap();
+    assert!(!is(all[0]), "nobody loads it");
+}
