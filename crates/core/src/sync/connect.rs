@@ -265,8 +265,9 @@ impl Connections {
     pub fn open(&self, secrets: &dyn Secrets) -> Result<Session, SyncError> {
         let server = self.store.server()?.ok_or(SyncError::NotConnected)?;
         match server.waits() {
-            None => self.session(secrets, server),
             Some(_) => Err(SyncError::Stopped),
+            None if server.needs_choice => Err(SyncError::NotChosen),
+            None => self.session(secrets, server),
         }
     }
 
@@ -394,7 +395,7 @@ mod tests {
     }
 
     fn fetcher(connections: &Connections, secrets: &InMemory) -> Weak<ServerFetcher> {
-        Arc::downgrade(&connections.open(secrets).unwrap().fetcher)
+        Arc::downgrade(&connections.open_to_choose(secrets).unwrap().fetcher)
     }
 
     /// It knows the password and the tokens.
@@ -418,7 +419,7 @@ mod tests {
         // One that was made after a start of the app, and that a sync still uses.
         connect(&connections, &secrets, &second).await;
         let connections = Connections::new(store);
-        let running = connections.open(&secrets).unwrap();
+        let running = connections.open_to_choose(&secrets).unwrap();
         let made = fetcher(&connections, &secrets);
         connections.disconnect().unwrap();
         drop(running);

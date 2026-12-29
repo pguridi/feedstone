@@ -82,6 +82,9 @@ impl App {
     }
 
     async fn ask(&self) -> Result<String, SyncError> {
+        // As a sync does, which begins after the user chose.
+        let chosen = "UPDATE server SET choice = 'both' WHERE choice IS NULL";
+        self.sql().execute_batch(chosen).unwrap();
         let session = self.connections.open(&*self.secrets)?;
         session.start_sync().await;
         session.ask(&feeds()).await
@@ -258,7 +261,7 @@ async fn a_login_that_fails_stores_nothing_and_keeps_the_server_before() {
 async fn disconnecting_deletes_the_password_and_the_notes() {
     let (app, reader) = (App::new(), a_reader(FRESHRSS).await);
     app.connect(&reader.uri(), PASSWORD).await.unwrap();
-    let session = app.connections.open(&*app.secrets).unwrap();
+    let session = app.connections.open_to_choose(&*app.secrets).unwrap();
     app.learn();
     let before = count(&reader, FEEDS).await;
     app.connections.disconnect().unwrap();
@@ -284,7 +287,7 @@ async fn disconnecting_deletes_the_password_and_the_notes() {
 async fn ask_meanwhile(status: u16, reconnects: bool) {
     let (app, reader) = (App::new(), a_reader(FRESHRSS).await);
     app.connect(&reader.uri(), PASSWORD).await.unwrap();
-    let session = app.connections.open(&*app.secrets).unwrap();
+    let session = app.connections.open_to_choose(&*app.secrets).unwrap();
     let late = ResponseTemplate::new(status).set_delay(Duration::from_millis(300));
     answer(&reader, FEEDS, late).await;
     let request = feeds();
@@ -441,7 +444,7 @@ async fn each_sync_may_log_in_once() {
     app.connect(&reader.uri(), PASSWORD).await.unwrap();
     let app = app.restart();
     answer(&reader, LOGIN, ResponseTemplate::new(503)).await;
-    let session = app.connections.open(&*app.secrets).unwrap();
+    let session = app.connections.open_to_choose(&*app.secrets).unwrap();
     for syncs in 1..=2 {
         session.start_sync().await;
         for _ in 0..3 {
@@ -565,7 +568,7 @@ async fn a_stored_password_is_used_when_another_login_came_between() {
         a_reader(FRESHRSS).await,
     );
     app.connect(&reader.uri(), "old").await.unwrap();
-    let old = app.connections.open(&*app.secrets).unwrap();
+    let old = app.connections.open_to_choose(&*app.secrets).unwrap();
     app.learn();
     let tried = app.tried(&reader.uri(), "new").await.unwrap();
     let connections = app.connections.clone();
@@ -647,7 +650,7 @@ async fn disconnecting_while_connecting_leaves_nothing() {
     app.connect(&reader.uri(), PASSWORD).await.unwrap();
     let app = app.restart();
     let asking = Asking::new(&app.secrets, || app.connections.disconnect().unwrap());
-    let opened = app.connections.open(&asking);
+    let opened = app.connections.open_to_choose(&asking);
     assert!(matches!(opened, Err(SyncError::NotConnected)));
     app.connections.clean_up(&*app.secrets).unwrap();
     app.assert_whole(&[&reader.uri()]);

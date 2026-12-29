@@ -100,7 +100,8 @@ pub(crate) fn is_spelling_of(link: &Url, feed: &Url) -> bool {
     same_server && same_path(link, feed) && link.query() == feed.query()
 }
 
-/// The same for all spellings of an address, as `is_spelling_of` compares them, for a search among many.
+/// The same for all spellings of an address, as `is_spelling_of` compares them, for a search among many. Only paths
+/// that end in several slashes differ: there, `is_spelling_of` calls each the same as the next one.
 pub(super) fn spelling_key(url: &Url) -> String {
     let scheme = match url.port() {
         None if is_web(url) => "",
@@ -400,4 +401,33 @@ fn move_places(tx: &Transaction, feed: Uuid, other: Uuid, now: &Time) -> rusqlit
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_key_and_the_comparison_agree() {
+        let urls = [
+            "https://a.example/feed",
+            "http://a.example/feed",
+            "https://a.example/feed/",
+            "https://a.example:443/feed#part",
+            "https://ana:pw@a.example/feed",
+            "https://a.example:8443/feed",
+            "http://a.example:8443/feed",
+            "https://a.example/feed?",
+            "https://a.example/feed?a=b",
+            "https://a.example/",
+            "https://b.example/feed",
+        ];
+        let urls = urls.map(|url| url.parse::<Url>().unwrap());
+        for a in &urls {
+            for b in &urls {
+                let is_same = spelling_key(a) == spelling_key(b);
+                assert_eq!(is_same, is_spelling_of(a, b), "{a} {b}");
+            }
+        }
+    }
 }

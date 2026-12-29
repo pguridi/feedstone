@@ -16,6 +16,7 @@ use feedstone_core::store::{
     Store, StoreError,
 };
 use rusqlite::Connection;
+use rusqlite::types::Value;
 use url::Url;
 use uuid::Uuid;
 use wiremock::matchers::any;
@@ -543,4 +544,22 @@ pub fn published_ago(mut item: NewItem, hours: i64) -> NewItem {
 
 pub fn catalogue_feed(id: &str) -> &'static CatalogueFeed {
     feeds().iter().find(|feed| feed.id == id).unwrap()
+}
+
+/// Every row of every table.
+pub fn all(sql: &Connection) -> Vec<(String, Vec<Vec<Value>>)> {
+    let names = "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name";
+    let mut names = sql.prepare(names).unwrap();
+    let names = names.query_map([], |row| row.get(0)).unwrap();
+    let names: Vec<String> = names.map(Result::unwrap).collect();
+    let rows = |name: &String| {
+        let mut all = sql.prepare(&format!("SELECT * FROM \"{name}\"")).unwrap();
+        let count = all.column_count();
+        let rows = all.query_map([], |row| (0..count).map(|n| row.get(n)).collect());
+        rows.unwrap().map(Result::unwrap).collect()
+    };
+    names
+        .iter()
+        .map(|name| (name.clone(), rows(name)))
+        .collect()
 }

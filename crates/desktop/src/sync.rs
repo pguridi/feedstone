@@ -27,7 +27,6 @@ use crate::{
     },
     backend::Backend,
     dialogs::Question,
-    refresh::Which,
 };
 
 /// A password from the UI. It has no `Debug`, and the error for something else does not repeat it.
@@ -158,9 +157,7 @@ impl Backend {
         let taken = session.choose(choice, seen as usize).await?;
         if taken.added > 0 {
             self.wrote();
-            let this = self.clone();
-            // The new ones are due, as after an import.
-            spawn(async move { this.refresh(Which::Due).await });
+            self.fetch_new();
         }
         Ok(TakenFeeds {
             added: taken.added as u32,

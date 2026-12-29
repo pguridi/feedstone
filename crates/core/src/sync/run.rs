@@ -66,10 +66,6 @@ impl Session {
     }
 
     async fn do_sync_feeds(&self, done: &mut FeedSync) -> Result<(), SyncError> {
-        let server = blocking(|| self.store.server())?;
-        if server.is_some_and(|server| server.id == self.id && server.needs_choice) {
-            return Err(SyncError::NotChosen);
-        }
         done.taken = self.take().await?;
         let ours = blocking(|| self.store.feeds_to_send(self.id))?;
         if ours.is_empty() {
@@ -124,7 +120,7 @@ impl Session {
 
     async fn take(&self) -> Result<Taken, SyncError> {
         let feeds = self.list().await?;
-        let taken = blocking(|| self.store.take_server_feeds(self.id, &feeds))?;
+        let taken = blocking(|| self.store.take_server_feeds(self.id, self.kind, &feeds))?;
         taken.ok_or(SyncError::NotConnected)
     }
 

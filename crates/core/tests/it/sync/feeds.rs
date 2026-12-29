@@ -13,10 +13,11 @@ use feedstone_core::sync::protocol::Kind;
 use feedstone_core::sync::run::FeedSync;
 use jiff::Timestamp;
 use serde_json::json;
-use url::{Url, form_urlencoded};
+use url::form_urlencoded;
 use uuid::Uuid;
-use wiremock::matchers::any;
-use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+use wiremock::{MockServer, Request, ResponseTemplate};
+
+use crate::common::{all, serving, url};
 
 use super::connect::{App, FEEDS, FRESHRSS, LOGIN, MINIFLUX, PASSWORD};
 
@@ -150,7 +151,6 @@ struct Reader {
 
 impl Reader {
     async fn new() -> Reader {
-        let server = MockServer::start().await;
         let state = Arc::new(Mutex::new(State::default()));
         let there = state.clone();
         let answer = move |request: &Request| {
@@ -185,7 +185,7 @@ impl Reader {
             }
             answer
         };
-        Mock::given(any()).respond_with(answer).mount(&server).await;
+        let server = serving(answer).await;
         Reader { server, state }
     }
 
@@ -250,6 +250,10 @@ impl Two {
         two
     }
 
+    fn open(&self) -> Result<Session, SyncError> {
+        self.app.connections.open(&*self.app.secrets)
+    }
+
     fn session(&self) -> Session {
         self.app
             .connections
@@ -274,7 +278,7 @@ impl Two {
     }
 
     async fn try_sync(&self) -> FeedSync {
-        let session = self.app.connections.open(&*self.app.secrets).unwrap();
+        let session = self.open().unwrap();
         session.start_sync().await;
         session.sync_feeds().await
     }
@@ -300,27 +304,14 @@ impl Two {
     }
 
     /// All that is stored, to see that nothing changed.
-    fn everything(&self) -> Vec<String> {
-        let sql = self.app.sql();
-        let tables = "SELECT name FROM sqlite_master WHERE type = 'table' AND sql IS NOT NULL
-            AND name NOT LIKE 'search%' ORDER BY name";
-        let mut tables = sql.prepare(tables).unwrap();
-        let names = tables.query_map([], |row| row.get::<_, String>(0)).unwrap();
-        let mut found = vec![];
-        for name in names {
-            let name = name.unwrap();
-            let mut rows = sql.prepare(&format!("SELECT * FROM \"{name}\"")).unwrap();
-            let columns = rows.column_count();
-            let rows = rows.query_map([], |row| {
-                let values = (0..columns).map(|at| row.get::<_, rusqlite::types::Value>(at));
-                values.collect::<Result<Vec<_>, _>>()
-            });
-            found.extend(
-                rows.unwrap()
-                    .map(|row| format!("{name}: {:?}", row.unwrap())),
-            );
-        }
-        found
+    fn everything(&self) -> impl PartialEq + std::fmt::Debug + use<> {
+        all(&self.app.sql())
+    }
+
+    fn restart(self) -> Two {
+        let Two { app, reader } = self;
+        let app = app.restart();
+        Two { app, reader }
     }
 
     /// Lets the wait of each feed end that was not taken.
@@ -338,10 +329,6 @@ impl Two {
         let rows = rows.query_map([feed.as_bytes()], |row| row.get(0)).unwrap();
         rows.map(Result::unwrap).collect()
     }
-}
-
-fn url(text: &str) -> Url {
-    text.parse().unwrap()
 }
 
 /// Follows a feed that answered once.
@@ -402,10 +389,7 @@ async fn the_first_screen_changes_nothing() {
     assert!(two.app.server().unwrap().needs_choice);
     // Nor does a sync before the choice, which does not even ask.
     let asked = two.reader.state().paths.len();
-    assert!(matches!(
-        two.try_sync().await.ended,
-        Err(SyncError::NotChosen)
-    ));
+    assert!(matches!(two.open(), Err(SyncError::NotChosen)));
     assert_eq!(two.everything(), before);
     assert_eq!(two.reader.state().paths.len(), asked);
     assert!(two.reader.sent().is_empty());
@@ -781,11 +765,7 @@ async fn a_crash_while_sending_doubles_nothing() {
     let sent = store.note_sending(two.connection(), a).unwrap().unwrap();
     assert_eq!((sent.url.as_str(), sent.folder), (A, None));
     two.reader.add(A, "A", None);
-    let Two { app, reader } = two;
-    let two = Two {
-        app: app.restart(),
-        reader,
-    };
+    let two = two.restart();
     let done = two.sync().await;
     assert_eq!((done.taken.added, done.sent), (0, 0));
     assert_eq!(two.state_of(a), ["there"]);
@@ -1091,7 +1071,12 @@ async fn each_write_compares_the_connection() {
     .unwrap();
     two.connect().await;
     let before = two.everything();
-    assert_eq!(store.take_server_feeds(old, &feeds).unwrap(), None);
+    assert_eq!(
+        store
+            .take_server_feeds(old, Kind::FreshRss, &feeds)
+            .unwrap(),
+        None
+    );
     let kind = Kind::FreshRss;
     assert!(
         store
@@ -1160,11 +1145,7 @@ async fn another_kind_asks_the_user_to_choose_again() {
         state.feeds.clear();
         state.add(B, "B", None);
     }
-    let Two { app, reader } = two;
-    let two = Two {
-        app: app.restart(),
-        reader,
-    };
+    let two = two.restart();
     assert!(two.try_sync().await.ended.is_err());
     let server = two.app.server().unwrap();
     assert_eq!(
@@ -1184,11 +1165,7 @@ async fn another_kind_asks_the_user_to_choose_again() {
 /// Two of our feeds become one: what the server has stays that of the one that is left.
 #[tokio::test]
 async fn the_notes_of_two_feeds_that_become_one_move() {
-    for (there, states) in [
-        (vec!["http"], "there"),
-        (vec!["https"], "there"),
-        (vec!["http", "https"], "there"),
-    ] {
+    for there in [vec!["http"], vec!["https"], vec!["http", "https"]] {
         let two = Two::chosen(Choice::Both).await;
         let old = two.follow("http://m.example/feed");
         let new = two.follow("https://m.example/feed");
@@ -1208,7 +1185,7 @@ async fn the_notes_of_two_feeds_that_become_one_move() {
             .unwrap();
         assert_eq!(settled, new);
         assert_eq!(two.state_of(old), Vec::<String>::new());
-        assert_eq!(two.state_of(new), vec![states; there.len()], "{there:?}");
+        assert_eq!(two.state_of(new), vec!["there"; there.len()], "{there:?}");
         let sent = two.reader.sent().len();
         let taken = two.sync().await.taken;
         assert_eq!((taken.added, two.followed().len()), (0, 2));
@@ -1486,4 +1463,153 @@ async fn a_feed_that_is_followed_in_another_spelling_is_there() {
     two.store().remove_feed(new).unwrap();
     two.sync().await;
     assert!(two.followed().is_empty());
+}
+
+/// Undo is no new wish: what was removed before the choice was only here too.
+#[tokio::test]
+async fn a_removal_that_is_undone_after_taking_stays_here() {
+    let two = Two::new().await;
+    let a = two.follow(A);
+    two.store().remove_feed(a).unwrap();
+    two.choose(Choice::Take).await;
+    two.store().restore_feed(a).unwrap();
+    two.sync().await;
+    assert!(two.reader.sent().is_empty());
+    // Following it anew is one.
+    two.store().remove_feed(a).unwrap();
+    two.follow(A);
+    two.sync().await;
+    assert_eq!(two.reader.sent(), [A]);
+}
+
+/// The same feeds under a second ID, and then only under that one, so that nothing seems to be new.
+#[tokio::test]
+async fn second_ids_do_not_start_the_count_again() {
+    let two = Two::chosen(Choice::Both).await;
+    many(&two, "x", 100);
+    assert_eq!(two.sync().await.taken.added, 100);
+    let old = two.reader.state().feeds.clone();
+    many(&two, "x", 100);
+    assert_eq!(two.sync().await.taken.added, 0);
+    let is_old = |feed: &There| old.iter().any(|old| old.id == feed.id);
+    two.reader.state().feeds.retain(|feed| !is_old(feed));
+    two.sync().await;
+    many(&two, "y", 1);
+    let taken = two.sync().await.taken;
+    assert_eq!((taken.added, taken.waiting), (0, 1));
+}
+
+#[tokio::test]
+async fn a_feed_removed_while_it_moves_there_does_not_come_back() {
+    let two = Two::chosen(Choice::Both).await;
+    let a = follow(two.store(), "https://a.example/rss", "Tea");
+    let there = "https://a.example/feeds/all.xml";
+    two.reader.state().adding = Adding::Follows(there.into(), "Tea".into());
+    let store = two.app.store.clone();
+    two.reader
+        .before(ADD, move || store.remove_feed(a).unwrap());
+    for _ in 0..2 {
+        assert_eq!(two.sync().await.taken.added, 0);
+        assert!(two.followed().is_empty());
+    }
+    assert_eq!(two.reader.urls(), [there]);
+}
+
+/// The Mac slept between the sending and the next list.
+#[tokio::test]
+async fn a_feed_that_moved_is_found_also_much_later() {
+    let two = Two::chosen(Choice::Both).await;
+    let a = follow(two.store(), "https://a.example/rss", "Tea");
+    let sent = two.store().note_sending(two.connection(), a).unwrap();
+    assert!(sent.is_some());
+    let long_ago = "UPDATE server_feed SET sent_at = '2020-01-01T00:00:00.000000000Z'";
+    two.app.sql().execute_batch(long_ago).unwrap();
+    two.reader
+        .add("https://a.example/feeds/all.xml", "Tea", None);
+    assert_eq!(two.sync().await.taken.added, 0);
+    assert_eq!(two.state_of(a), ["there"]);
+    // What is known of it outlives another choice.
+    let restored = "UPDATE server SET was_restored = 1";
+    two.app.sql().execute_batch(restored).unwrap();
+    assert_eq!(two.choose(Choice::Both).await.added, 0);
+    assert_eq!(two.state_of(a), ["there"]);
+    assert_eq!(two.followed().len(), 1);
+}
+
+#[tokio::test]
+async fn a_feed_that_is_back_under_one_of_its_addresses_is_not_gone() {
+    let two = Two::new().await;
+    let a = two.follow(A);
+    two.reader.add("http://a.example/feed", "A", None);
+    two.reader.add(A, "A", None);
+    two.reader.add(B, "B", None);
+    two.choose(Choice::Both).await;
+    let feeds = two.reader.state().feeds.clone();
+    two.reader.state().feeds.drain(..2);
+    two.sync().await;
+    assert_eq!(two.notes().gone, [a]);
+    two.reader.state().feeds = feeds[1..].to_vec();
+    two.sync().await;
+    assert!(two.notes().gone.is_empty());
+    assert_eq!(two.state_of(a), ["there"]);
+    // What was read here still has to go there once.
+    let marks = "SELECT count(*) FROM server_feed WHERE brings_marks = 1";
+    assert_eq!(two.app.count(marks), 1);
+}
+
+#[tokio::test]
+async fn undo_of_a_replacement_brings_no_removed_feed_back() {
+    let two = Two::chosen(Choice::Both).await;
+    let (a, b) = (two.follow(A), two.follow(B));
+    two.follow(C);
+    two.sync().await;
+    two.store().remove_feed(b).unwrap();
+    two.sync().await;
+    // The server lacks it for a while.
+    let feeds = two.reader.state().feeds.clone();
+    two.reader.remove(B);
+    two.sync().await;
+    let state = FetchState {
+        stopped_at: Some(Timestamp::now()),
+        ..FetchState::default()
+    };
+    two.store().set_fetch_state(a, &state).unwrap();
+    let replaced = two.store().replace_feed(a, &url(B), "B", None).unwrap();
+    two.store().undo_replacement(&replaced).unwrap();
+    two.reader.state().feeds = feeds;
+    two.sync().await;
+    assert_eq!(two.followed(), [A, C]);
+}
+
+/// Its name led home, and then the network failed. That says nothing about where it leads now.
+#[tokio::test]
+async fn a_feed_goes_only_after_it_works_again() {
+    let two = Two::chosen(Choice::Both).await;
+    let a = two.follow(A);
+    for error in [FeedError::BlockedAddress, FeedError::Timeout] {
+        let state = FetchState {
+            last_error: Some(error),
+            ..two.store().fetch_state(a).unwrap()
+        };
+        two.store().set_fetch_state(a, &state).unwrap();
+        two.sync().await;
+        assert!(two.reader.sent().is_empty());
+    }
+    answered(two.store(), a);
+    two.sync().await;
+    assert_eq!(two.reader.sent(), [A]);
+}
+
+/// The user chose for another program while an answer of the one before was on its way.
+#[tokio::test]
+async fn a_list_of_the_program_before_is_not_taken() {
+    let two = Two::chosen(Choice::Both).await;
+    let body = json!({ "subscriptions": [{ "id": "feed/9", "url": B }] }).to_string();
+    let feeds = feedstone_core::sync::protocol::read_feeds(Kind::Miniflux, &body).unwrap();
+    let before = two.everything();
+    let taken = two
+        .store()
+        .take_server_feeds(two.connection(), Kind::Miniflux, &feeds);
+    assert_eq!(taken.unwrap(), None);
+    assert_eq!(two.everything(), before);
 }

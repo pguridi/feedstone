@@ -346,34 +346,37 @@ fn exported(
     Ok((feeds, private, left_out))
 }
 
-/// The feeds that an export without the private ones has, with their addresses and the name of the first folder in
-/// which each stands. What an export would not say of that folder is no name.
-pub(super) fn shareable(conn: &Connection) -> Result<Vec<(Uuid, Url, Option<String>)>, StoreError> {
+/// The feeds that an export without the private ones has, and what else it would not say.
+pub(super) fn shareable(
+    conn: &Connection,
+) -> rusqlite::Result<(Vec<(Uuid, Url)>, PrivateAddresses)> {
     let (feeds, private, _) = exported(conn, false)?;
-    let mut names: HashMap<Uuid, String> = HashMap::new();
-    let mut open = vec![(None, Forest::load(conn)?.shown(None))];
-    while let Some((name, nodes)) = open.pop() {
-        let mut inner = vec![];
-        for node in nodes {
-            match node {
-                Node::Folder { name, children, .. } => {
-                    let is_hidden = |url: &Url, is_link| private.has(url, is_link);
-                    inner.push((shown_name(&name, None, is_hidden), children));
-                }
-                Node::Feed { feed_id, .. } => {
-                    if let Some(name) = &name {
-                        names.entry(feed_id).or_insert_with(|| String::clone(name));
-                    }
+    let feeds = feeds.into_iter().map(|(id, feed)| (id, feed.url));
+    Ok((feeds.collect(), private))
+}
+
+/// The name of the first folder in which a feed stands, unless an export would not say it.
+pub(super) fn first_folder(
+    conn: &Connection,
+    feed: Uuid,
+    private: &PrivateAddresses,
+) -> Result<Option<String>, StoreError> {
+    fn find(nodes: &[Node], feed: Uuid) -> Option<&str> {
+        nodes.iter().find_map(|node| match node {
+            Node::Folder { name, children, .. } => {
+                let is_it =
+                    |node: &Node| matches!(node, Node::Feed { feed_id, .. } if *feed_id == feed);
+                match children.iter().any(is_it) {
+                    true => Some(&**name),
+                    false => find(children, feed),
                 }
             }
-        }
-        // The first one is looked at next, with all that it holds.
-        open.extend(inner.into_iter().rev());
+            Node::Feed { .. } => None,
+        })
     }
-    let feeds = feeds.into_iter();
-    Ok(feeds
-        .map(|(id, feed)| (id, feed.url, names.remove(&id)))
-        .collect())
+    let nodes = Forest::load(conn)?.shown(None);
+    let name = find(&nodes, feed);
+    Ok(name.and_then(|name| shown_name(name, None, |url, is_link| private.has(url, is_link))))
 }
 
 /// `Store::add_outlines` in a transaction.
@@ -473,7 +476,7 @@ fn where_it_went(
 /// The addresses that an export must not have: those of private feeds in any spelling, also when the
 /// feed was removed, those with a secret, and those on this computer or the home network.
 #[derive(Default)]
-struct PrivateAddresses {
+pub(super) struct PrivateAddresses {
     /// What keeps out a feed, whoever has it: see `private_page`.
     pages: HashSet<String>,
     /// The `page_key` of every feed. A name that is one of them is an address, also without a scheme.
