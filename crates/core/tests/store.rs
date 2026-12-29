@@ -1788,7 +1788,7 @@ fn unknown_ids_are_not_found() {
     let state = FetchState::default();
     for result in [
         t.store.mark_read(id),
-        t.store.save_page(id, common::page(version)),
+        t.store.save_page(id, common::page(version)).map(drop),
         t.store.save_item(item(id, "a")).map(|_| ()),
         t.store.fetch_state(id).map(|_| ()),
         t.store.set_fetch_state(id, &state),

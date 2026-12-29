@@ -15,7 +15,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use url::Url;
 use uuid::Uuid;
 
-use super::feeds::{own_title, public_site, title_of};
+use super::feeds::{fetch_state, own_title, public_site, title_of};
 use super::merge::{self, BeforePage, Shown, Use};
 use super::pictures::icon_beside;
 use super::versions::{History, Outcome, Standing, Texts};
@@ -663,7 +663,9 @@ impl Store {
     /// The article may move in the lists: see `Cursor`.
     ///
     /// In a group it is stored for the article whose entry it was loaded for.
-    pub fn save_page(&self, article: Uuid, page: NewPage) -> Result<(), StoreError> {
+    ///
+    /// Gives `false` for a page that is not that of a saved article: see `is_misplaced`. Nothing changes then.
+    pub fn save_page(&self, article: Uuid, page: NewPage) -> Result<bool, StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if merge::members(&tx, merge::lead(&tx, article)?)?.is_empty() {
@@ -689,6 +691,23 @@ impl Store {
             origin: Some(without_login(page.final_url)),
             text_of: None,
         };
+        if is_frozen
+            && !is_new_owners
+            && let Some(address) = &version.origin
+        {
+            let lead = merge::lead(&tx, article)?;
+            let shown = merge::stored_choice(&tx, lead, &merge::members(&tx, lead)?)?;
+            // A damaged page is not shown.
+            let shows_page = || -> Result<bool, StoreError> {
+                let stored = || readable(stored_version(&tx, article, source));
+                Ok(shown.shows_page(&tx)? && stored()?.flatten().is_some())
+            };
+            if is_misplaced(&tx, &shown, address, &version.entry, &version.metadata)?
+                && !shows_page()?
+            {
+                return Ok(false);
+            }
+        }
         let place = place_of_page(&tx, article, &version, is_frozen, is_new_owners)?;
         if place != Outcome::Takes {
             match place {
@@ -710,7 +729,7 @@ impl Store {
             update_lists(&tx, &changed)?;
             search::index_all(&tx, &changed)?;
             tx.commit()?;
-            return Ok(());
+            return Ok(true);
         }
         let before = BeforePage::of(&tx, article)?;
         save_version(&tx, article, source, &mut version, &|_| false)?;
@@ -735,7 +754,7 @@ impl Store {
         }
         search::index_all(&tx, &changed)?;
         tx.commit()?;
-        Ok(())
+        Ok(true)
     }
 
     /// An article, combined from what its feed and its page say. A damaged page counts as not
@@ -1748,6 +1767,70 @@ impl Version {
         }
         has_any
     }
+}
+
+/// Whether a page that a saved article does not show came from a host where the article cannot be, such as that of
+/// a login. It is right on the site of the text, and on the one that the entry links to, as in a link blog. It is
+/// also right where the feed answers from now, as after a blog moved, and with the very title of the entry, as
+/// behind a short link, but not beside a whole text of the story's own site.
+fn is_misplaced(
+    tx: &Transaction,
+    shown: &Shown,
+    address: &Url,
+    loaded_for: &FeedVersion,
+    page: &Metadata,
+) -> Result<bool, StoreError> {
+    let id = shown.article;
+    let is_there = |site: Option<Url>| {
+        site.is_some_and(|site| same_page(&site, address) || same_owner(&site, address))
+    };
+    let link = match loaded_for.link() {
+        Some(link) => Some(link),
+        None => merge::link(tx, id)?,
+    };
+    if is_there(link.clone()) || merge::is_from_site(tx, id, &page_key(address))? {
+        return Ok(false);
+    }
+    let links_elsewhere = match &link {
+        Some(link) => merge::is_from_elsewhere(tx, id, link)?,
+        None => false,
+    };
+    // What another site says about the story is never all of it.
+    let is_whole = shown.how != Use::Excerpt && !merge::is_excerpt(tx, id)?;
+    if is_whole && !links_elsewhere {
+        return Ok(true);
+    }
+    let key = |words: &Metadata| value(&words.title).and_then(|title| title_key(title));
+    let entry = metadata(tx, id, ContentSource::Feed)?;
+    if entry.is_some_and(|(_, entry)| is_known_same(&key(&entry), &key(page))) {
+        return Ok(false);
+    }
+    let answers_from = match feed_of(tx, id)? {
+        Some(feed) => fetch_state(tx, feed)?.moved_to,
+        None => None,
+    };
+    Ok(!is_there(answers_from))
+}
+
+/// Puts the page of a saved article away when it is not shown and misplaced. It could come to the front once the
+/// story has other feeds.
+pub(super) fn put_misplaced_page_away(tx: &Transaction, shown: &Shown) -> Result<(), StoreError> {
+    let id = shown.article;
+    if !matches!(shown.how, Use::FeedAlone | Use::Excerpt) {
+        return Ok(());
+    }
+    let Some((loaded_for, page)) = metadata(tx, id, ContentSource::Page)? else {
+        return Ok(());
+    };
+    let Some(address) = merge::page_origin(tx, id)? else {
+        return Ok(());
+    };
+    if is_misplaced(tx, shown, &address, &loaded_for, &page)?
+        && let Some(page) = readable(stored_version(tx, id, ContentSource::Page))?.flatten()
+    {
+        versions::put_page_away(tx, id, &page)?;
+    }
+    Ok(())
 }
 
 /// What becomes of a page that was just loaded, beside the one that is stored. That one gives way when the

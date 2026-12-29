@@ -435,6 +435,13 @@ What was found while building it:
 - A text that was shown again keeps its row in `article_version`, and the history leaves it out by its hash.
 - **Cost**, with 100,000 articles: a list, and a refresh in which nothing changed, take as long as before. An entry that changed takes about 0.02 ms more, of 0.7 ms. Opening an article with 20 versions takes 0.1 ms more.
 
+After the review of Task 4:
+
+- **An address can be sold more than once.** `feed.new_owner_at` has only the last time, so the texts of the first buyer looked like those of the family after the second one. Migration 015 keeps each time in `feed_owner`, and `had_one_owner` asks it. In a library from before, only the last time is known (`may_hide_others`), so no two texts from before it count as of one owner. `new_owner_at` stays, for the view `entry_icon`.
+- **The first page is checked as well** (`is_misplaced`). Before, any host could give it. `save_page` tells whether it took the page, and `load_full` answers `OtherPage` if not, or the app would load it again and again.
+- **A page that is hidden when the story is saved can come to the front later**, when another feed leaves the story. A misplaced one is put away as a version when the story is saved. The random histories found this.
+- `compare_with` is the text that the user read or saved last.
+
 For Tasks 5 and 6:
 
 - The contracts are as above, with `Timestamp` for the times. `Article` also has `text_source`, which says whether the shown text is that of the feed or of the page: `content_source` does not. `History` is empty (`count` 0) when there is only one text.
@@ -519,6 +526,9 @@ Proposed to the coordinator as a separate text, not approved yet: one row for th
 ## Known, and left as it is
 
 - **A wrong clock can mix up the old and the new owner**, because `new_owner_at` is a time. With a clock that was ahead, a saved text is not corrected until that date has passed, or a new owner is not noticed. The saved text then stays as a version.
+- **If the saved text was stored while the clock was ahead**, newer texts do not wait and nobody is told until that date has passed. After unsaving, the old text stays until the site changes the entry again. Nothing is lost.
+- **A saved article that already shows a login page, from before the first page was checked, goes on showing it** until it is no longer saved and its page is loaded again.
+- **The page behind a short link with another title than its entry** does not complete a saved excerpt.
 - **`stood` is too short when the clock was set back** while a text was shown. It can then go before others. Only for texts that nobody read or saved.
 - **An address that is added again has a new owner only if its feed had stopped.** One that was removed while it worked, or that became another spelling of a feed that is followed, counts as the same blog, and its texts take the place of saved ones.
 

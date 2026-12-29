@@ -155,7 +155,10 @@ impl Store {
 
     /// Notes that the user follows a feed that seems to be another one than before: see `has_new_owner`.
     pub(crate) fn note_new_owner(&self, feed: Uuid) -> Result<(), StoreError> {
-        note_new_owner(&self.conn(), feed)?;
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        note_new_owner(&tx, feed)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -166,11 +169,17 @@ impl Store {
     }
 }
 
-/// `Store::note_new_owner` for code that has the connection already.
-pub(super) fn note_new_owner(conn: &Connection, feed: Uuid) -> rusqlite::Result<usize> {
-    forget_icon(conn, feed)?;
-    conn.prepare_cached("UPDATE feed SET new_owner_at = ?2 WHERE id = ?1")?
-        .execute(params![Id(feed), Time(Timestamp::now())])
+/// `Store::note_new_owner` for code that has a transaction already.
+pub(super) fn note_new_owner(tx: &Transaction, feed: Uuid) -> rusqlite::Result<()> {
+    forget_icon(tx, feed)?;
+    let now = Time(Timestamp::now());
+    tx.prepare_cached("UPDATE feed SET new_owner_at = ?2 WHERE id = ?1")?
+        .execute(params![Id(feed), now])?;
+    tx.prepare_cached(
+        "INSERT OR IGNORE INTO feed_owner (feed_id, since) SELECT id, ?2 FROM feed WHERE id = ?1",
+    )?
+    .execute(params![Id(feed), now])?;
+    Ok(())
 }
 
 /// When the address of a feed may have got another owner, as it is stored.
@@ -194,6 +203,10 @@ pub(super) fn take_back_new_owner(
     if changed > 0 {
         forget_icon(tx, feed)?;
         tx.prepare_cached(
+            "DELETE FROM feed_owner WHERE feed_id = ?1 AND since > ifnull(?3, '') AND since <= ?2",
+        )?
+        .execute(params![Id(feed), at, before])?;
+        tx.prepare_cached(
             "UPDATE fetch_state SET etag = NULL, last_modified = NULL WHERE feed_id = ?1",
         )?
         .execute([Id(feed)])?;
@@ -209,6 +222,26 @@ pub(super) fn has_new_owner(
 ) -> rusqlite::Result<bool> {
     conn.prepare_cached("SELECT 1 FROM feed WHERE id = ?1 AND new_owner_at > ?2")?
         .exists(params![Id(feed), Time(since)])
+}
+
+/// Whether the feed surely had one owner from the one moment to the other.
+pub(super) fn had_one_owner(
+    conn: &Connection,
+    feed: Uuid,
+    one: Timestamp,
+    other: Timestamp,
+) -> rusqlite::Result<bool> {
+    let changed = conn
+        .prepare_cached(
+            "SELECT 1 FROM feed_owner
+             WHERE feed_id = ?1 AND since > ?2 AND (since <= ?3 OR may_hide_others)",
+        )?
+        .exists(params![
+            Id(feed),
+            Time(one.min(other)),
+            Time(one.max(other))
+        ])?;
+    Ok(!changed)
 }
 
 /// The state of a feed whose failures count: see `Store::count_failure`.

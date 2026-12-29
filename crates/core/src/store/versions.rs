@@ -20,11 +20,11 @@ use uuid::{Builder, Uuid};
 
 use super::articles::{
     Article, ContentSource, Version, feed_of, feed_version, is_behind, is_from_old_owner,
-    is_much_shorter, is_same_host, keep_page, note_newest_entry, read_shown, stored_version,
-    update_lists, write_version,
+    is_much_shorter, is_same_host, keep_page, note_newest_entry, put_misplaced_page_away,
+    read_shown, stored_version, update_lists, write_version,
 };
 use super::merge::{self, Shown, Use};
-use super::stopped::has_new_owner;
+use super::stopped::had_one_owner;
 use super::{
     Id, Json, Link, Store, StoreError, Time, collect_readable, or_missing, pictures, readable,
     search, to_sql_error,
@@ -915,11 +915,11 @@ pub(super) fn catch_up(tx: &Transaction, article: Uuid) -> Result<bool, StoreErr
         let Some(mut shown) = readable(stored_version(tx, article, source))?.flatten() else {
             continue;
         };
-        let owner = has_new_owner(tx, feed, seen_at(tx, article, source)?)?;
+        let shown_since = seen_at(tx, article, source)?;
         let mut newest = None;
         for one in newer {
             // Nobody is shown the words of a new owner without a word.
-            if has_new_owner(tx, feed, one.seen_at)? != owner {
+            if !had_one_owner(tx, feed, shown_since, one.seen_at)? {
                 continue;
             }
             let Some((_, new)) = readable(by_id(tx, one.id))?.flatten() else {
@@ -989,7 +989,13 @@ struct Text {
     /// Whether it is newer than the shown one of its source.
     waits: bool,
     read_at: Option<Timestamp>,
-    is_saved: bool,
+    saved_at: Option<Timestamp>,
+}
+
+impl Text {
+    fn known_at(&self) -> Option<Timestamp> {
+        self.read_at.max(self.saved_at)
+    }
 }
 
 /// What stands in `article_content`.
@@ -1032,7 +1038,7 @@ impl Texts {
         };
         let mut rows = conn.prepare_cached(
             "SELECT article_version.id, source, seen_at, last_seen_at, is_first, was_shown, is_excerpt, origin,
-                 hash, read_at, saved_at IS NOT NULL
+                 hash, read_at, saved_at
              FROM article_version
              LEFT JOIN article_version_state
                  ON version_id = article_version.id AND deleted_at IS NULL
@@ -1043,7 +1049,6 @@ impl Texts {
             version: Version,
             site: Option<Url>,
             hash: [u8; 32],
-            has_new_owner: bool,
             stored: Stored,
         }
         let beside = |source| -> Result<Option<Beside>, StoreError> {
@@ -1062,7 +1067,6 @@ impl Texts {
             Ok(Some(Beside {
                 site: site_of_text(conn, article, source, &version)?,
                 hash: hash(&version)?,
-                has_new_owner: has_new_owner(conn, feed, seen_at)?,
                 stored: Stored::of(conn, article, source, seen_at)?,
                 version,
             }))
@@ -1079,7 +1083,7 @@ impl Texts {
                 is_excerpt: row.get(6)?,
                 waits: false,
                 read_at: or_missing(row, 9)?.map(|Time(at)| at),
-                is_saved: row.get(10)?,
+                saved_at: or_missing(row, 10)?.map(|Time(at)| at),
             };
             let first_seen = row.get::<_, Time>(2)?.0;
             let was_shown: bool = row.get(5)?;
@@ -1099,7 +1103,7 @@ impl Texts {
             // It is there already, as the shown one.
             if hash == beside.hash || beside.version.text_of == Some(text.id) {
                 beside.stored.is_read |= text.read_at.is_some();
-                beside.stored.is_saved |= text.is_saved;
+                beside.stored.is_saved |= text.saved_at.is_some();
                 continue;
             }
             beside.stored.is_first &= !text.is_first;
@@ -1119,7 +1123,7 @@ impl Texts {
             };
             // The site of a page that is shown alone has nothing to do with the owner of the feed.
             let is_same_owner = shown.how == Use::PageAlone
-                || has_new_owner(conn, feed, first_seen)? == beside.has_new_owner;
+                || had_one_owner(conn, feed, first_seen, beside.stored.seen_at)?;
             if is_here && is_same_owner {
                 texts.push(text);
             }
@@ -1201,15 +1205,16 @@ impl Texts {
             let of_source = move |one: &&Text| one.source == shown.text_source && !one.waits;
             self.listed(shown).filter(of_source)
         };
-        let last_read = || {
-            let read = earlier().filter(|one| one.read_at.is_some());
-            read.max_by_key(|one| one.read_at)
+        // What the user knows: the one that they read or saved last.
+        let last_known = || {
+            let known = earlier().filter(|one| one.known_at().is_some());
+            known.max_by_key(|one| one.known_at())
         };
         let last = || earlier().max_by_key(|one| one.last_seen_at);
         History {
             count: others + 1,
             updated_at: last().map(|_| stored.seen_at),
-            compare_with: told.or_else(last_read).or_else(last).map(|one| one.id),
+            compare_with: told.or_else(last_known).or_else(last).map(|one| one.id),
             waiting: told.map(|one| Waiting {
                 id: one.id,
                 seen_at: one.last_seen_at,
@@ -1228,7 +1233,7 @@ impl Texts {
                 is_newest: self.told(shown).is_some_and(|told| told.id == one.id),
                 is_first: one.is_first,
                 is_read: one.read_at.is_some(),
-                is_saved: one.is_saved,
+                is_saved: one.saved_at.is_some(),
             })
             .collect();
         let Some(stored) = self.stored(shown.text_source).filter(|_| !infos.is_empty()) else {
@@ -1362,12 +1367,27 @@ pub(super) fn note_saved(tx: &Transaction, lead: Uuid, shown: &Shown) -> Result<
     if !is_saved {
         return Ok(());
     }
+    put_misplaced_page_away(tx, shown)?;
     let lacks = |source| Ok::<_, StoreError>(!has_saved_mark(tx, shown.article, source)?);
     if (shown.how.has_feed() && lacks(ContentSource::Feed)?)
         || (shown.shows_page(tx)? && lacks(ContentSource::Page)?)
     {
         mark_shown(tx, lead, true, None, Some(Timestamp::now()))?;
     }
+    Ok(())
+}
+
+/// Keeps a page that nobody is shown only as a version.
+pub(super) fn put_page_away(
+    tx: &Transaction,
+    article: Uuid,
+    page: &Version,
+) -> Result<(), StoreError> {
+    let source = ContentSource::Page;
+    keep_shown(tx, article, source, page, seen_at(tx, article, source)?)?;
+    tx.prepare_cached("DELETE FROM article_content WHERE article_id = ?1 AND source = ?2")?
+        .execute(params![Id(article), source])?;
+    pictures::forget(tx, article, source)?;
     Ok(())
 }
 

@@ -68,6 +68,7 @@ pub async fn load_full(
         max_bytes: MAX_PAGE_BYTES,
         etag: None,
         last_modified: None,
+        read: None,
     };
     let mut turn = pace.turn(&link, None).await;
     // Opening an article is no wish to disturb the site, unlike a click on refresh.
@@ -99,8 +100,10 @@ pub async fn load_full(
         blocks: found.blocks,
         text: found.text,
     };
-    blocking(|| s.save_page(article, page))?;
-    Ok(())
+    match blocking(|| s.save_page(article, page))? {
+        true => Ok(()),
+        false => Err(PipelineError::OtherPage),
+    }
 }
 
 fn read_page(page: &Response) -> Result<(Metadata, Vec<PublisherTag>, Extracted), ExtractError> {

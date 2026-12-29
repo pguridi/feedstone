@@ -331,6 +331,7 @@ mod tests {
             url: url.parse().unwrap(),
             etag: None,
             last_modified: None,
+            read: None,
             max_bytes: 1000,
         };
         let mut context = context::<MockRuntime>();

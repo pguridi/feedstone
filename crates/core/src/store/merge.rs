@@ -371,7 +371,7 @@ fn rank(conn: &Connection, article: Uuid, key: &str) -> rusqlite::Result<u8> {
 }
 
 /// Whether the feed of an article gives no whole text.
-fn is_excerpt(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
+pub(super) fn is_excerpt(conn: &Connection, article: Uuid) -> rusqlite::Result<bool> {
     let is_excerpt = conn
         .prepare_cached(
             "SELECT is_excerpt FROM article_content WHERE article_id = ?1 AND source = ?2",

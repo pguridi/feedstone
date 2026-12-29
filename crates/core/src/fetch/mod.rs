@@ -1,5 +1,7 @@
 //! Fetches outside content under size, time, redirect and address limits.
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use url::Url;
@@ -27,6 +29,9 @@ pub struct Request {
     pub etag: Option<String>,
     /// The `last_modified` of the last response, for the same purpose.
     pub last_modified: Option<String>,
+    /// Gets every byte of the body that arrives, after decompression. So the number is there also after
+    /// an error, and a size that a server only announces adds nothing.
+    pub read: Option<Arc<AtomicU64>>,
 }
 
 /// What a server answered, whatever the status: check `status` before using the rest. It has no
