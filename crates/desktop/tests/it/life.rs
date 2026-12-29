@@ -194,6 +194,22 @@ fn home_gives_away_no_places_while_the_window_is_closed() {
     assert_eq!(setup.home()["priority"].as_array().unwrap().len(), 3);
 }
 
+/// Behind the settings, where topics are chosen one by one.
+#[test]
+fn home_gives_away_no_places_behind_another_screen() {
+    let setup = Setup::new();
+    let feed = setup.add("/feed", &pier(3));
+    let args = json!({ "id": feed, "important": true });
+    setup.call("set_feed_important", args).unwrap();
+    let before = setup.changes();
+    let args = json!({ "cursor": null, "isBehind": true });
+    let home = setup.call("home", args).unwrap();
+    assert_eq!(home["priority"], json!([]));
+    assert_eq!(home["rest"].as_array().unwrap().len(), 3);
+    assert_eq!(setup.changes(), before);
+    assert_eq!(setup.home()["priority"].as_array().unwrap().len(), 3);
+}
+
 #[test]
 fn check_feeds_now_checks_them() {
     let setup = Setup::new();
@@ -510,7 +526,9 @@ fn what_arrives_before_the_first_window_waits_for_it() {
     });
     assert!(!hidden.has_window());
     let running = hidden.open();
-    let home = running.call("home", json!({ "cursor": null })).unwrap();
+    let home = running
+        .call("home", json!({ "cursor": null, "isBehind": false }))
+        .unwrap();
     let priority = json!({ "items": home["priority"] });
     let mut seen = titles(&priority);
     seen.sort_unstable();

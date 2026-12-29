@@ -1,6 +1,6 @@
 //! The types the UI and Rust share. `ui/src/api/types.ts` is generated from them.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use feedstone_core::{
     blocks::Block,
@@ -99,6 +99,10 @@ pub struct CardPictures {
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum Reason {
     ImportantFeed,
+    /// The ID of the topic that the user chose.
+    Topic {
+        topic: &'static str,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -119,6 +123,8 @@ pub struct ArticleView {
     pub updated: Option<String>,
     pub language: Option<String>,
     pub tags: Vec<String>,
+    /// The topics of its feed: IDs of the list in `Topics`.
+    pub topics: Vec<&'static str>,
     pub word_count: u32,
     pub saved: bool,
     pub done: bool,
@@ -317,6 +323,41 @@ pub struct FeedInfo {
     pub stopped: Option<Stopped>,
     /// As in `Card`.
     pub icon: Option<String>,
+    /// The topics that count for it now: IDs of the list in `Topics`.
+    pub topics: Vec<&'static str>,
+    /// The choice of the user.
+    pub topic_choice: FeedTopic,
+    /// Whether it has none only because its address may have another owner now.
+    pub lost_topics: bool,
+}
+
+/// Where the topics of a feed come from.
+#[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum FeedTopic {
+    /// As the catalogue says.
+    Automatic,
+    None,
+    Topic {
+        id: String,
+    },
+}
+
+/// The list of topics, and what it means for the user.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(TS))]
+pub struct Topics {
+    /// The whole list, in its order. The names of topics everywhere come from here.
+    pub all: Vec<CatalogueTopic>,
+    /// All that follow have IDs of the list, and `without` those of feeds.
+    pub chosen: Vec<&'static str>,
+    /// Topics of the user's feeds that no chosen one includes.
+    pub suggested: Vec<&'static str>,
+    /// How many of the user's feeds each topic has, with those of the topics below it. None is left out.
+    pub feeds: BTreeMap<&'static str, u32>,
+    /// The user's feeds without a topic.
+    pub without: Vec<String>,
 }
 
 /// What the user is told of a feed that stopped, and what they can do.
@@ -815,6 +856,8 @@ mod tests {
             Stopped::decl(&config),
             Replacement::decl(&config),
             Replaced::decl(&config),
+            FeedTopic::decl(&config),
+            Topics::decl(&config),
             Catalogue::decl(&config),
             CatalogueTopic::decl(&config),
             CatalogueFeed::decl(&config),

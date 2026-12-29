@@ -7,7 +7,7 @@ import { createSampleApi } from "../api/sample";
 import { sampleCatalogue, sampleTopics } from "../api/sample-catalogue";
 import { smallAddress } from "../api/small";
 import { App } from "../App";
-import { goHome, later, openMenu, setUpBrowser, setWide, showMain, title } from "../home/testing";
+import { goHome, later, openMenu, setUpBrowser, setWide, showMain, tabTo, title } from "../home/testing";
 import i18n from "../i18n";
 
 setUpBrowser();
@@ -546,19 +546,15 @@ test("hostile and unusual names stay text beside their square", async () => {
 test("everything works with the keyboard", async () => {
   const { api, user } = await show();
   act(() => field().focus());
-  const tabTo = async (target: () => HTMLElement) => {
-    for (let i = 0; i < 60 && document.activeElement !== target(); i++) await user.tab();
-    expect(target()).toHaveFocus();
-  };
-  await tabTo(() => screen.getByRole("button", { name: "Spanish" }));
+  await tabTo(user, () => screen.getByRole("button", { name: "Spanish" }));
   await user.keyboard(" ");
-  await tabTo(() => topic("Science"));
+  await tabTo(user, () => topic("Science"));
   await user.keyboard("{Enter}");
   expect(topic("Science")).toHaveFocus();
-  await tabTo(() => inRow("Lab Letters", "Latest articles"));
+  await tabTo(user, () => inRow("Lab Letters", "Latest articles"));
   await user.keyboard("{Enter}");
   expect(await within(row("Lab Letters")).findByText("Where to begin")).toBeVisible();
-  await tabTo(() => inRow("Lab Letters", "Follow Lab Letters"));
+  await tabTo(user, () => inRow("Lab Letters", "Follow Lab Letters"));
   await user.keyboard("{Enter}");
   await waitFor(async () => expect((await api.feeds()).some((feed) => feed.title === "Lab Letters")).toBe(true));
 });

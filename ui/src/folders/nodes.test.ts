@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import type { TreeNode } from "../api";
 import { sampleFeed } from "../api/sample-articles";
-import { layOut, MAX_LEVEL, stepTo, targetsFor, withFeeds, withMove, withoutFolder } from "./nodes";
+import { layOut, MAX_LEVEL, stepTo, targetsFor, withFeeds, withMove, withOnly, withoutFolder } from "./nodes";
 
 const feed = (feedId: string, id = feedId): TreeNode => ({ type: "feed", id, feedId });
 const folder = (id: string, ...children: TreeNode[]): TreeNode => ({ type: "folder", id, name: id.toUpperCase(), children });
@@ -66,4 +66,9 @@ test("a move shows as the store makes it", () => {
 
 test("what a removed folder held takes its place, and a feed that is there already keeps that one", () => {
   expect(draw(withoutFolder([feed("a"), folder("x", feed("a", "a2"), feed("b"), folder("y")), feed("c")], "x"))).toBe("a b y() c");
+});
+
+test("with only some feeds, folders without one of them are left out", () => {
+  expect(draw(withOnly(nodes, new Set(["a", "d"])))).toBe("a x(y(a2)) z(d)");
+  expect(draw(withOnly([folder("empty"), folder("x", folder("y", feed("b")))], new Set(["a"])))).toBe("");
 });

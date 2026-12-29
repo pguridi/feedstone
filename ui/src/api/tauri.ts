@@ -21,7 +21,7 @@ function hear(event: string, callback: () => void) {
 
 /** Calls the commands in `crates/desktop`. */
 export const tauriApi: Api = {
-  home: (cursor) => call("home", { cursor }),
+  home: (cursor, isBehind = false) => call("home", { cursor, isBehind }),
   saved: (cursor) => call("saved", { cursor }),
   morePriority: () => call("more_priority"),
   openArticle: (id, asked) => call("open_article", { id, asked }),
@@ -41,6 +41,9 @@ export const tauriApi: Api = {
   setFeedPrivate: (id, isPrivate) => call("set_feed_private", { id, isPrivate }),
   setFeedFullPage: (id, fullPage) => call("set_feed_full_page", { id, fullPage }),
   setFeedInterval: (id, interval) => call("set_feed_interval", { id, interval }),
+  setFeedTopic: (id, topic) => call("set_feed_topic", { id, topic }),
+  topics: () => call("topics"),
+  setTopics: (ids) => call("set_topics", { ids }),
   renameFeed: (id, name) => call("rename_feed", { id, name }),
   allowPrivateFeed: (link) => call("allow_private_feed", { link }),
   unread: () => call("unread"),
