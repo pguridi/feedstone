@@ -5110,7 +5110,7 @@ async fn how_long_silent_sites_hold_up_the_others() {
 async fn hold_up(silent: usize, slow: usize, worked: bool) -> String {
     let mut world = World::new();
     world.limit = Some(Duration::from_secs(30) / FASTER);
-    world.pace = Arc::new(Pace::new());
+    world.pace = Arc::new(Pace::new().patient_for(Duration::from_secs(3) / FASTER));
     // Few servers with many names, because each has a thread.
     let quiet = world.held("", |_| vec![]).await.feed;
     let good = world.feed(rss(&["Good"]), 200 / u64::from(FASTER)).await;
