@@ -1,15 +1,21 @@
 //! What is left of a text before it goes to an AI.
 
+use std::net::Ipv4Addr;
+use std::ops::Range;
+
 use crate::extract::metadata::{is_hidden, is_joiner, start_of};
 
 /// What ends the host of an address. Browsers read a backslash as a slash.
 const ENDS: [char; 4] = ['/', '?', '#', '\\'];
+/// How often an address can be encoded and is still found.
+const MAX_ENCODED: usize = 4;
 
 /// Shortens the web addresses in a text, because a token can stand in them, and stops after `max` bytes. What
 /// nobody sees goes too, and each gap becomes one space or one new line.
 ///
-/// Of a private text only the hosts stay. A word counts as an address there also without `https://`. Of any
-/// other the path stays too, and only what begins with a scheme or with `www.` counts.
+/// Of a private text only the hosts stay. A word counts as an address there also without `https://`, and one with a
+/// login also without a slash. Of any other the path stays too, and only what begins with a scheme or with `www.`
+/// counts. An address that is percent-encoded is one too.
 pub(super) fn shortened(text: &str, is_private: bool, max: usize) -> String {
     let mut short = String::new();
     let mut gap = None;
@@ -38,20 +44,61 @@ pub(super) fn shortened(text: &str, is_private: bool, max: usize) -> String {
 fn short_word(word: String, is_private: bool) -> String {
     // They belong into words of some languages, but not into an address, which they could hide.
     let plain: String = word.chars().filter(|c| !is_joiner(*c)).collect();
+    // Usual paths have encoded letters and stay as they are.
+    let addresses = |text: &str| text.matches("://").count();
+    let decoded = decoded(&plain).filter(|one| is_private || addresses(one) > addresses(&plain));
+    let text = decoded.as_ref().unwrap_or(&plain);
     let short = match is_private {
-        true => only_host(&plain),
-        false => without_secrets(&plain),
+        true => only_host(text),
+        false => without_secrets(text),
     };
     short.unwrap_or(word)
 }
 
+/// Without percent-encoding, or `None` when there is none.
+fn decoded(word: &str) -> Option<String> {
+    if !word.contains('%') {
+        return None;
+    }
+    let mut text = word.to_owned();
+    for _ in 0..MAX_ENCODED {
+        let Some(next) = decoded_once(&text) else {
+            break;
+        };
+        text = next;
+    }
+    text.retain(|c| !c.is_control() && !is_hidden(c) && !is_joiner(c));
+    (text != word).then_some(text)
+}
+
+fn decoded_once(text: &str) -> Option<String> {
+    let mut parts = text.split('%');
+    let mut bytes = parts.next()?.as_bytes().to_vec();
+    let mut is_encoded = false;
+    for part in parts {
+        let part = part.as_bytes();
+        let digit = |at: usize| part.get(at).and_then(|c| char::from(*c).to_digit(16));
+        if let (Some(high), Some(low)) = (digit(0), digit(1)) {
+            bytes.push((high * 16 + low) as u8);
+            bytes.extend(&part[2..]);
+            is_encoded = true;
+        } else {
+            bytes.push(b'%');
+            bytes.extend(part);
+        }
+    }
+    is_encoded.then(|| String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// `None` when there is no address in the word. What follows the host of the first one goes, whatever it is.
 fn only_host(word: &str) -> Option<String> {
+    let colon = word.find(':');
     let mut start = 0;
-    while let Some(length) = word[start..].find(ENDS) {
-        let end = start + length;
+    loop {
+        let length = word[start..].find(ENDS);
+        let end = length.map_or(word.len(), |length| start + length);
         let before = &word[start..end];
-        if let Some(scheme) = before.strip_suffix(':') {
+        if let Some(scheme) = before.strip_suffix(':').filter(|_| length.is_some()) {
             let name =
                 scheme.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || "+-.".contains(c));
             let rest = &word[end..];
@@ -64,13 +111,39 @@ fn only_host(word: &str) -> Option<String> {
             return Some(format!("{lead}{}", host_of(&rest[slashes..])));
         }
         let host = host_of(before);
+        if let Some(lead) = colon.and_then(|colon| before_login(word, colon, start..end)) {
+            return Some(format!("{lead}{host}"));
+        }
+        // At its end, a word with a dot is no address.
+        length?;
         let is_local = host.to_ascii_lowercase().ends_with("localhost");
-        if is_local || host.contains('.') || has_port(before) {
+        if is_local || ((host.contains('.') || has_port(before)) && !is_number(host)) {
             return Some(format!("{}{host}", &word[..start]));
         }
         start = end + 1;
     }
-    None
+}
+
+/// What stands before a login with a password, such as `ana:pw@`, that ends in this part of a word. In doubt it is one,
+/// because a password can have any sign in it.
+fn before_login(word: &str, colon: usize, part: Range<usize>) -> Option<&str> {
+    let at = part.start + word[part.clone()].rfind('@')?;
+    let place = &word[at + 1..part.end];
+    let is_host = place.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '[');
+    let is_login = at > colon + 1 && (is_host || place.contains('.'));
+    let is_name = |c: char| c.is_ascii() && !"(<[{\"'|,;".contains(c);
+    is_login.then(|| word[..colon].trim_end_matches(is_name))
+}
+
+/// Whether what looks like a host ends with a number, as in "3.5/10". No name of a host does, only an address of four
+/// numbers. Without spaces a whole sentence can stand before it.
+fn is_number(host: &str) -> bool {
+    let after = |is_part: fn(char) -> bool| &host[host.trim_end_matches(is_part).len()..];
+    let last = after(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    let numbers = after(|c| c.is_ascii_digit() || c == '.');
+    !last.is_empty()
+        && !last.contains(|c: char| c.is_ascii_alphabetic())
+        && numbers.parse::<Ipv4Addr>().is_err()
 }
 
 /// The host at the start of a text, without a login and a port.
@@ -204,6 +277,80 @@ mod tests {
     }
 
     #[test]
+    fn a_login_needs_no_slash_after_it() {
+        check(
+            true,
+            &[
+                ("ana:password@host now", "host now"),
+                ("(ana:p:w@a.example:81),", "(a.example"),
+                ("ana:p/w@a.example", "a.example"),
+                ("ana:pw@intranet/x", "intranet"),
+                ("请看ana:pw@a.example。谢谢", "请看a.example。谢谢"),
+                // No password.
+                (
+                    "ana@a.example cc:@ana 你好:我们@微博",
+                    "ana@a.example cc:@ana 你好:我们@微博",
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn an_encoded_address_is_an_address() {
+        let whole = "https%3A%2F%2Fana%3Apw%40a.example%2Fx%3ftoken%3D1";
+        let twice = whole.replace('%', "%25");
+        check(
+            true,
+            &[
+                (whole, "a.example"),
+                (&twice, "a.example"),
+                ("a.example%2Fx%3Ftoken%3D1", "a.example"),
+                ("ana%3Apw%40a.example", "a.example"),
+                (&format!("{whole},https://b.example/"), "a.example"),
+                ("100% 5%2F6 %zz %", "100% 5%2F6 %zz %"),
+            ],
+        );
+        check(
+            false,
+            &[
+                (whole, "https://a.example/x"),
+                (&twice, "https://a.example/x"),
+                (
+                    &format!("https://old.example/{whole}"),
+                    "https://old.example/https://a.example/x",
+                ),
+                // Usual paths stay as they are.
+                ("https://a.example/a%20b%3Fc", "https://a.example/a%20b%3Fc"),
+            ],
+        );
+    }
+
+    /// Without spaces a whole sentence is one word.
+    #[test]
+    fn a_number_is_no_host() {
+        check(
+            true,
+            &[
+                (
+                    "这部电影评分3.5/10，非常好看。",
+                    "这部电影评分3.5/10，非常好看。",
+                ),
+                (
+                    "比分3:2/上半场，评分3.5-4/10。",
+                    "比分3:2/上半场，评分3.5-4/10。",
+                ),
+                ("3.5/10，见a.example/x?token=1", "3.5/10，见a.example"),
+                ("3.5/10 2024.12.29/x", "3.5/10 2024.12.29/x"),
+                (
+                    "192.168.1.2/x 在192.168.1.2:80/x",
+                    "192.168.1.2 在192.168.1.2",
+                ),
+                ("server-1:80/x", "server-1"),
+            ],
+        );
+    }
+
+    #[test]
     fn a_public_text_keeps_the_path() {
         check(
             false,
@@ -275,7 +422,15 @@ mod tests {
     #[test]
     fn a_word_of_many_addresses_takes_no_time() {
         let start = std::time::Instant::now();
-        for one in ["a://", "www.a/", "a://www.a/"] {
+        for one in [
+            "a://",
+            "www.a/",
+            "a://www.a/",
+            "3.5/",
+            "%2525",
+            "a:b@@/",
+            "a%3A%2F%2F",
+        ] {
             let word = one.repeat(300_000 / one.len());
             for is_private in [true, false] {
                 shortened(&word, is_private, 4_000);

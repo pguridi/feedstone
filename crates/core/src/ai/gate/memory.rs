@@ -1,11 +1,11 @@
 //! What the gate remembers until the app ends: what is on its way, and what waits. Nothing of it is about money
 //! that was used, because only the ledger knows that.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Weak};
 
 use jiff::{SignedDuration, Timestamp};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 use uuid::Uuid;
 
 use super::{Amount, Why};
@@ -17,6 +17,8 @@ pub(super) const DAY: SignedDuration = SignedDuration::from_hours(24);
 
 /// The most requests at a time for one connection.
 const PLACES: usize = 2;
+/// So many of the user go ahead of the background, and then it has its turn.
+const AHEAD: usize = 3;
 /// So many in a row are no accident: of lost answers, of refusals by a policy, of requests that are too dear, and
 /// of 429s for one article.
 pub(super) const IN_A_ROW: usize = 3;
@@ -25,6 +27,8 @@ const FINAL_IN_A_ROW: usize = 20;
 const FEEDS_IN_A_ROW: usize = 5;
 /// One feed alone cannot make all refusals look like one of the account.
 const REFUSED_FEEDS: usize = 2;
+/// So many refusals of a job are remembered.
+const MOST_REFUSED: usize = 1_000;
 
 #[derive(Default)]
 pub(super) struct Memory {
@@ -33,21 +37,22 @@ pub(super) struct Memory {
     lines: HashMap<Uuid, Line>,
     /// The questions that somebody asks now.
     turns: HashMap<Key, Weak<Mutex<()>>>,
-    /// Those that a policy refused, for each connection and job.
-    refused: HashMap<(Uuid, JobKind), Vec<Refusal>>,
     finals: HashMap<JobKind, Finals>,
     /// The models that refused a field, by connection.
     pub bare: HashSet<(Uuid, String)>,
     /// Counts what happened, so that it is known what came first.
     events: u64,
+    /// How often reserved money came back, and whether somebody waits for that.
+    pub came_back: u64,
+    lacks_room: bool,
 }
 
-/// What is known of a connection beside the ledger.
+/// What is known of a session of a connection beside the ledger. Only its places outlive the session.
 #[derive(Default)]
 struct Line {
     /// Whose news these are, see `AiSession`.
     number: i64,
-    running: usize,
+    places: Places,
     /// The pauses that the ledger counted when it was last asked.
     failures: u32,
     lost: Lost,
@@ -55,9 +60,53 @@ struct Line {
     too_dear: HashSet<Key>,
     /// The articles that go behind the others.
     behind: HashMap<Key, Behind>,
+    /// Those that a policy refused.
+    refused: HashMap<JobKind, Vec<Refusal>>,
+}
+
+/// Who has a place, and who waits for one: each with its number, the smallest first.
+#[derive(Default)]
+struct Places {
+    running: usize,
+    by_user: VecDeque<(u64, Arc<Notify>)>,
+    background: VecDeque<(u64, Arc<Notify>)>,
+    /// How many of the user went ahead of the background since its last turn.
+    ahead: usize,
+}
+
+impl Places {
+    fn waiting(&mut self, start: Start) -> &mut VecDeque<(u64, Arc<Notify>)> {
+        match start {
+            Start::ByUser => &mut self.by_user,
+            Start::Automatic => &mut self.background,
+        }
+    }
 }
 
 impl Line {
+    /// Whose turn it is, when a place is free. After a failure there is only one until something gets through.
+    fn next(&self) -> Option<Start> {
+        let is_well = self.failures == 0 && self.lost.count == 0;
+        let places = &self.places;
+        if places.running >= if is_well { PLACES } else { 1 } {
+            return None;
+        }
+        let has_user = !places.by_user.is_empty();
+        if !places.background.is_empty() && (!has_user || places.ahead >= AHEAD) {
+            return Some(Start::Automatic);
+        }
+        has_user.then_some(Start::ByUser)
+    }
+
+    /// Lets the next one look for its place.
+    fn call(&mut self) {
+        if let Some(start) = self.next()
+            && let Some((_, called)) = self.places.waiting(start).front()
+        {
+            called.notify_one();
+        }
+    }
+
     fn put_behind(&mut self, key: Key, now: Timestamp) -> &mut Behind {
         // Those that nobody asked for again.
         self.behind.retain(|_, one| one.until > now - 7 * DAY);
@@ -89,11 +138,29 @@ struct Behind {
     others: Option<usize>,
 }
 
-/// A question that a policy refused. It ends as soon as another one gets through that began later.
+/// A question that a policy refused. That can be the fault of the account, so when another one gets through that began
+/// later, it is asked once more. When it is refused again, the next one that gets through ends it.
 pub(super) struct Refusal {
     pub key: Key,
     pub feed: Option<Uuid>,
     event: u64,
+    tried: Tried,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tried {
+    /// It waits until another one gets through.
+    Once,
+    /// Another one got through, so it may be asked once more.
+    MayAgain,
+    /// Refused again. The next one that gets through ends it.
+    Twice,
+}
+
+impl Refusal {
+    fn waits(&self) -> bool {
+        self.tried != Tried::MayAgain
+    }
 }
 
 #[derive(Default)]
@@ -121,7 +188,7 @@ impl Memory {
         if line.number != connection.number {
             *line = Line {
                 number: connection.number,
-                running: line.running,
+                places: std::mem::take(&mut line.places),
                 ..Line::default()
             };
             line.lost.count = (connection.failures as usize).min(IN_A_ROW - 1);
@@ -132,19 +199,73 @@ impl Memory {
         }
     }
 
-    /// Takes a place when there is one. After a failure there is only one until something gets through.
-    pub fn take_place(&mut self, connection: Uuid) -> bool {
+    /// What is known of the connection, unless that is another session now: then the news is about an earlier key or
+    /// account.
+    fn line(&mut self, session: AiSession) -> Option<&mut Line> {
+        let line = self.lines.get_mut(&session.connection)?;
+        (line.number == session.number).then_some(line)
+    }
+
+    /// Stands in line for a place. Gives its number there, and what tells when to look again.
+    pub fn stand_in_line(&mut self, connection: Uuid, start: Start) -> (u64, Arc<Notify>) {
+        let number = self.now();
+        let called = Arc::new(Notify::new());
         let line = self.lines.entry(connection).or_default();
-        let is_well = line.failures == 0 && line.lost.count == 0;
-        let is_free = line.running < if is_well { PLACES } else { 1 };
-        line.running += usize::from(is_free);
-        is_free
+        let waiter = (number, called.clone());
+        line.places.waiting(start).push_back(waiter);
+        (number, called)
+    }
+
+    /// Takes a place when there is one and it is the turn of this one.
+    pub fn take_place(&mut self, connection: Uuid, number: u64) -> bool {
+        let Some(line) = self.lines.get_mut(&connection) else {
+            return false;
+        };
+        let Some(start) = line.next() else {
+            return false;
+        };
+        let places = &mut line.places;
+        if places.waiting(start).front().map(|one| one.0) != Some(number) {
+            return false;
+        }
+        places.waiting(start).pop_front();
+        places.running += 1;
+        let is_ahead = start == Start::ByUser && !places.background.is_empty();
+        places.ahead = if is_ahead { places.ahead + 1 } else { 0 };
+        true
+    }
+
+    /// Leaves the line, if it still stands there, and calls the next one.
+    pub fn leave_line(&mut self, connection: Uuid, number: u64) {
+        if let Some(line) = self.lines.get_mut(&connection) {
+            for waiting in [&mut line.places.by_user, &mut line.places.background] {
+                if let Ok(at) = waiting.binary_search_by_key(&number, |one| one.0) {
+                    waiting.remove(at);
+                }
+            }
+            line.call();
+        }
     }
 
     pub fn leave_place(&mut self, connection: Uuid) {
         if let Some(line) = self.lines.get_mut(&connection) {
-            line.running -= 1;
+            line.places.running -= 1;
+            line.call();
         }
+    }
+
+    /// Money came back. Tells whether somebody was refused for want of it since the last time.
+    pub fn money_came_back(&mut self) -> bool {
+        self.came_back += 1;
+        std::mem::take(&mut self.lacks_room)
+    }
+
+    /// Somebody hears that there is no room until another day. `false` when money came back since `before`, so that it
+    /// is worth another look.
+    pub fn has_no_room(&mut self, before: u64) -> bool {
+        let holds = self.came_back == before;
+        self.lacks_room |= holds;
+        holds
     }
 
     pub fn now(&mut self) -> u64 {
@@ -152,23 +273,20 @@ impl Memory {
         self.events
     }
 
-    /// Why this question waits, if it does. A wait of more than a day is of a wrong clock. What the user starts
-    /// waits only for a policy, because the next refusal would tell nothing new.
+    /// Why this question waits, if it does. A wait of more than a day is of a wrong clock.
     pub fn wait_of(
-        &self,
-        connection: Uuid,
+        &mut self,
+        session: AiSession,
         key: Key,
-        start: Start,
         now: Timestamp,
     ) -> Option<(Timestamp, Why)> {
-        if self.refused.values().flatten().any(|one| one.key == key) {
+        let line = self.line(session)?;
+        let mut refused = line.refused.values().flatten();
+        if refused.any(|one| one.waits() && one.key == key) {
             // Nobody knows when another one gets through.
             return Some((now + SignedDuration::from_hours(1), Why::Policy));
         }
-        if start == Start::ByUser {
-            return None;
-        }
-        let behind = self.lines.get(&connection)?.behind.get(&key)?;
+        let behind = line.behind.get(&key)?;
         (now < behind.until && behind.until <= now + DAY).then_some((behind.until, behind.why))
     }
 
@@ -176,12 +294,14 @@ impl Memory {
     /// meanwhile and all of them were smaller.
     pub fn is_too_large(
         &mut self,
-        connection: Uuid,
+        session: AiSession,
         key: Key,
         size: usize,
         now: Timestamp,
     ) -> bool {
-        let line = self.lines.entry(connection).or_default();
+        let Some(line) = self.line(session) else {
+            return false;
+        };
         let one = line.put_behind(key, now);
         one.busy += 1;
         one.size = size;
@@ -193,15 +313,18 @@ impl Memory {
     }
 
     /// Lets a question wait longer than its connection, so that others go first.
-    pub fn go_behind(&mut self, connection: Uuid, key: Key, until: Timestamp, now: Timestamp) {
-        let line = self.lines.entry(connection).or_default();
-        let one = line.put_behind(key, now);
-        (one.until, one.why) = (until.min(now + DAY), Why::Busy);
+    pub fn go_behind(&mut self, session: AiSession, key: Key, until: Timestamp, now: Timestamp) {
+        if let Some(line) = self.line(session) {
+            let one = line.put_behind(key, now);
+            (one.until, one.why) = (until.min(now + DAY), Why::Busy);
+        }
     }
 
     /// Lets a question wait for a day. Tells whether nothing else got through either.
-    pub fn is_all_too_dear(&mut self, connection: Uuid, key: Key, now: Timestamp) -> bool {
-        let line = self.lines.entry(connection).or_default();
+    pub fn is_all_too_dear(&mut self, session: AiSession, key: Key, now: Timestamp) -> bool {
+        let Some(line) = self.line(session) else {
+            return false;
+        };
         let one = line.put_behind(key, now);
         (one.until, one.why) = (now + DAY, Why::TooDear);
         line.too_dear.insert(key);
@@ -213,13 +336,17 @@ impl Memory {
     }
 
     /// An answer of any kind came, so the connection works.
-    pub fn heard(&mut self, connection: Uuid) {
-        self.lines.entry(connection).or_default().lost = Lost::default();
+    pub fn heard(&mut self, session: AiSession) {
+        if let Some(line) = self.line(session) {
+            line.lost = Lost::default();
+        }
     }
 
     /// The AI worked on a question of this size.
-    pub fn got_through(&mut self, connection: Uuid, key: Key, size: usize) {
-        let line = self.lines.entry(connection).or_default();
+    pub fn got_through(&mut self, session: AiSession, key: Key, size: usize) {
+        let Some(line) = self.line(session) else {
+            return;
+        };
         line.too_dear.clear();
         line.behind.remove(&key);
         for one in line.behind.values_mut().filter(|one| one.busy > 0) {
@@ -232,8 +359,10 @@ impl Memory {
         }
     }
 
-    pub fn lose(&mut self, connection: Uuid, most: Amount) -> Lost {
-        let lost = &mut self.lines.entry(connection).or_default().lost;
+    pub fn lose(&mut self, session: AiSession, most: Amount) -> Lost {
+        let Some(Line { lost, .. }) = self.line(session) else {
+            return Lost::default();
+        };
         lost.count += 1;
         lost.cost = lost.cost.saturating_add(most.cost.unwrap_or(0));
         lost.tokens = lost.tokens.saturating_add(most.tokens);
@@ -244,26 +373,63 @@ impl Memory {
     /// is final.
     pub fn is_refused_everywhere(
         &mut self,
-        connection: Uuid,
+        session: AiSession,
         job: JobKind,
         key: Key,
         feed: Option<Uuid>,
     ) -> bool {
         let event = self.now();
-        let refused = self.refused.entry((connection, job)).or_default();
-        refused.push(Refusal { key, feed, event });
-        let feeds: HashSet<_> = refused.iter().map(|one| one.feed).collect();
-        let is_all = refused.len() >= IN_A_ROW && feeds.len() >= REFUSED_FEEDS;
+        let Some(line) = self.line(session) else {
+            return false;
+        };
+        let refused = line.refused.entry(job).or_default();
+        let before = refused.extract_if(.., |one| one.key == key).next();
+        let is_second = before.is_some_and(|one| one.tried != Tried::Once);
+        let tried = if is_second { Tried::Twice } else { Tried::Once };
+        if refused.len() >= MOST_REFUSED {
+            // As after a restart. Nobody may ask for the oldest one any more, because its article changed.
+            refused.remove(0);
+        }
+        refused.push(Refusal {
+            key,
+            feed,
+            event,
+            tried,
+        });
+        let waiting = || refused.iter().filter(|one| one.waits());
+        let feeds: HashSet<_> = waiting().map(|one| one.feed).collect();
+        let is_all = waiting().count() >= IN_A_ROW && feeds.len() >= REFUSED_FEEDS;
         if is_all {
             refused.clear();
         }
         is_all
     }
 
-    /// Something got through that began at `started`: gives back the refusals from before, which are final now.
-    pub fn end_refusals(&mut self, connection: Uuid, job: JobKind, started: u64) -> Vec<Refusal> {
-        let refused = self.refused.entry((connection, job)).or_default();
-        refused.extract_if(.., |one| one.event < started).collect()
+    /// This question got through, and it began at `started`. Gives back the refusals from before that are final now,
+    /// and tells whether others may be asked once more.
+    pub fn end_refusals(
+        &mut self,
+        session: AiSession,
+        job: JobKind,
+        key: Key,
+        started: u64,
+    ) -> (Vec<Refusal>, bool) {
+        let refused = self
+            .line(session)
+            .and_then(|line| line.refused.get_mut(&job));
+        let Some(refused) = refused else {
+            return (vec![], false);
+        };
+        refused.retain(|one| one.key != key);
+        let is_older = |one: &Refusal| one.waits() && one.event < started;
+        let ended = refused.extract_if(.., |one| is_older(one) && one.tried == Tried::Twice);
+        let ended = ended.collect();
+        let mut is_any = false;
+        for one in refused.iter_mut().filter(|one| is_older(one)) {
+            one.tried = Tried::MayAgain;
+            is_any = true;
+        }
+        (ended, is_any)
     }
 
     /// There will be no answer for an article of this feed. Tells whether the job should pause.
@@ -284,12 +450,13 @@ impl Memory {
 
     /// The user says "Try again".
     pub fn forget_waits(&mut self, connection: Uuid) {
-        self.refused.retain(|(of, _), _| *of != connection);
         self.finals.clear();
         if let Some(line) = self.lines.get_mut(&connection) {
             (line.failures, line.lost) = (0, Lost::default());
             line.too_dear.clear();
             line.behind.clear();
+            line.refused.clear();
+            line.call();
         }
     }
 }

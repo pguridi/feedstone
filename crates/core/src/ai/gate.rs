@@ -17,23 +17,22 @@ use jiff::{SignedDuration, Timestamp};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tokio::sync::Notify;
+use tokio::sync::watch;
 use uuid::Uuid;
 
 pub use question::Question;
 
-use super::Use;
 use super::format::{Ask, Came, Fault, Format, Model, Thinking};
 use super::job::{Job, Start};
 use super::prices::MOST_INPUT;
 use super::text::shortened;
+use super::{Rules, Use};
 use crate::fetch::{FetchError, KeyAnswer, KeyError, KeyFetcher, Limits, SetupError};
 use crate::pipeline::blocking;
 use crate::secrets::Secret;
 use crate::store::ai::{
-    AiConnection, AiSession, ChoiceState, ConnectionState, Found, JobKind, Key, ModelChoice,
-    Moment, NoRoom, Outcome, PaidBy, Pause, PauseWhy, Provider, Request, Reservation, Reserved,
-    TextForAi,
+    AiConnection, AiSession, ChoiceState, ConnectionState, Found, Key, ModelChoice, Moment, NoRoom,
+    Outcome, PaidBy, Pause, PauseWhy, Provider, Request, Reservation, Reserved, TextForAi,
 };
 use crate::store::{Store, StoreError};
 use memory::{Memory, Refusal};
@@ -77,8 +76,10 @@ pub enum No {
     Off,
     /// An article of a private feed, which the user did not allow for an AI outside this computer.
     NotAllowed,
-    /// There will be no answer to this question, or there is nothing to ask about.
+    /// There will be no answer to this question, or its article is gone.
     LeftOut,
+    /// The article has no words yet. They can still come.
+    NoWords,
     Wait {
         until: Timestamp,
         why: Why,
@@ -155,8 +156,8 @@ pub struct Gate {
     limits: Limits,
     memory: Mutex<Memory>,
     pauses: Mutex<()>,
-    /// A place may be free.
-    freed: Notify,
+    /// See [`Gate::ended_waits`].
+    ended_waits: watch::Sender<()>,
 }
 
 /// The most bytes of a request. Above 100,000 tokens some models cost several times as much, and a byte is at most
@@ -174,6 +175,10 @@ const THINKING: u32 = 25_000;
 const PLAN_ANSWER: u32 = 10_000;
 /// For what nobody reports: a token has about four bytes.
 const BYTES_OF_A_TOKEN: usize = 4;
+/// Only a request with more tokens can be too large for what an account may send in a minute. A label has at most
+/// 4,500, and the limits that providers write down begin at 500,000. Lower ones are those of free models, of new
+/// accounts and of users who set one.
+const LARGE: usize = 8_000;
 
 const SECOND: SignedDuration = SignedDuration::from_secs(1);
 const MINUTE: SignedDuration = SignedDuration::from_mins(1);
@@ -255,7 +260,19 @@ struct Place<'a> {
 impl Drop for Place<'_> {
     fn drop(&mut self) {
         self.gate.memory().leave_place(self.connection);
-        self.gate.freed.notify_waiters();
+    }
+}
+
+/// Stands in line for a place. When this goes, with or without one, the next is called.
+struct Waits<'a> {
+    gate: &'a Gate,
+    connection: Uuid,
+    number: u64,
+}
+
+impl Drop for Waits<'_> {
+    fn drop(&mut self) {
+        self.gate.memory().leave_line(self.connection, self.number);
     }
 }
 
@@ -287,18 +304,23 @@ impl Gate {
             limits,
             memory: Mutex::default(),
             pauses: Mutex::default(),
-            freed: Notify::new(),
+            ended_waits: watch::Sender::default(),
         }
     }
 
-    /// Gives the gate the key of a connection. It goes only to the address that the ledger has for it.
+    /// Gives the gate the key of a connection, also one that was renewed within a session. It goes only to the address
+    /// that the ledger has for it. A connection whose key was refused is not connected by this: set that afterwards.
     pub fn set_key(&self, session: AiSession, key: Option<Secret>) -> Result<(), KeyNotTaken> {
         let connection = self.connection(session.connection)?;
         let connection = connection.filter(|one| one.session() == session);
         let connection = connection.ok_or(KeyNotTaken::Outdated)?;
         let fetcher = KeyFetcher::new(connection.address, connection.reach, key)?;
         let key = (session, Arc::new(fetcher));
+        // Not while a 401 looks at which key it was.
+        let turn = self.pausing();
         self.memory().keys.insert(session.connection, key);
+        drop(turn);
+        self.end_waits();
         Ok(())
     }
 
@@ -313,23 +335,25 @@ impl Gate {
         let Some(connection) = self.connection(connection)? else {
             return Err(StoreError::NotFound);
         };
-        let session = connection.session();
-        self.store.set_ai_pause(session, None, self.now())?;
-        for job in [JobKind::Test, JobKind::Labels] {
-            let choice = self.store.ai_choice(job)?;
-            if let Some(choice) = choice.filter(|one| one.state == ChoiceState::Paused) {
-                let ready = ChoiceState::Ready;
-                self.store
-                    .set_ai_choice_state(job, session, &choice.model, ready)?;
-            }
-        }
-        self.memory().forget_waits(session.connection);
-        self.freed.notify_waiters();
+        self.store.end_ai_pauses(connection.session())?;
+        self.memory().forget_waits(connection.id);
+        self.end_waits();
         Ok(())
     }
 
+    /// Tells whoever sleeps until the end of a [`No::Wait`] that one of them ended early, so that it is worth asking
+    /// again. Take it before asking, and then nothing is missed: `changed()` also returns for what came meanwhile.
+    pub fn ended_waits(&self) -> watch::Receiver<()> {
+        self.ended_waits.subscribe()
+    }
+
+    /// For what the gate cannot see: the user raised a limit, turned something on, or made a connection work again.
+    pub fn end_waits(&self) {
+        self.ended_waits.send_replace(());
+    }
+
     /// Asks, unless something speaks against it or the answer is known already. It can wait for other requests.
-    /// When it is dropped before it sent something, nothing was reserved.
+    /// When it is dropped before it sent something, nothing was reserved. A permit counts only for what the user starts.
     pub async fn run<T: DeserializeOwned>(
         &self,
         job: &Job<'_>,
@@ -352,19 +376,24 @@ impl Gate {
         mut permit: Option<Permit>,
         checked: &(dyn Fn(&str) -> Option<String> + Sync),
     ) -> Result<String, No> {
+        permit = permit.filter(|_| job.start == Start::ByUser);
         let has_permit = permit.is_some();
         let mut unfit = 0;
         loop {
             let first = blocking(|| self.prepare(job))?;
             let (key, connection) = (first.key, first.connection.id);
             let turn = self.memory().turn(key);
-            let _turn = turn.lock().await;
-            if let Some(answer) = blocking(|| self.known(job, &first))? {
+            // Without a place, when nobody else asks it now.
+            if let Ok(_turn) = turn.try_lock()
+                && let Some(answer) = blocking(|| self.known(job, &first))?
+            {
                 return Ok(answer);
             }
             // Its text is not needed while it waits.
             drop(first);
-            let _place = self.place(connection).await;
+            // First the place and then the turn, or the user would wait behind the background for the same question.
+            let _place = self.place(connection, job.start).await;
+            let _turn = turn.lock().await;
             // Everything again, because that can have taken long. From here to the request nothing waits.
             let ready = blocking(|| self.prepare(job))?;
             if (ready.key, ready.connection.id) != (key, connection) {
@@ -492,7 +521,7 @@ impl Gate {
         }
         words.truncate(words.floor_char_boundary(job.max_input));
         if words.is_empty() && !job.articles.is_empty() {
-            return Err(No::LeftOut);
+            return Err(No::NoWords);
         }
         Ok((words, texts))
     }
@@ -501,15 +530,20 @@ impl Gate {
     fn known(&self, job: &Job, ready: &Ready) -> Result<Option<String>, No> {
         let now = self.now();
         let found = self.store.find_ai_result(job.results, &ready.key)?;
-        // Before it can become final below: one that a policy refused is not, as long as it waits.
-        let wait = self
-            .memory()
-            .wait_of(ready.connection.id, ready.key, job.start, now);
+        let session = ready.connection.session();
+        let wait = self.memory().wait_of(session, ready.key, now);
+        let is_automatic = job.start == Start::Automatic;
         match found {
             Found::Known(answer) => return Ok(Some(answer)),
             Found::Final => return Err(No::LeftOut),
-            Found::Open { .. } if let Some((until, why)) = wait => {
-                return Err(stopped(job, until, why));
+            Found::Open { .. } if is_automatic && let Some((until, why)) = wait => {
+                return Err(No::Wait { until, why });
+            }
+            // Not final, as long as it could be the fault of the account.
+            Found::Open { paid, .. }
+                if paid >= job.max_paid && matches!(wait, Some((_, Why::Policy))) =>
+            {
+                return Err(No::Failed(Why::Policy));
             }
             Found::Open {
                 paid,
@@ -534,7 +568,7 @@ impl Gate {
         }
         // The user can try at any time.
         if let Some(Pause { until, why }) = ready.connection.pause
-            && job.start == Start::Automatic
+            && is_automatic
         {
             let why = why.into();
             return Err(No::Wait { until, why });
@@ -576,6 +610,7 @@ impl Gate {
             above_limit: permit.is_some(),
         };
         let at = self.clock.moment();
+        let before = self.memory().came_back;
         let reserved = self
             .store
             .reserve_ai(&request, job.results, &ready.key, at)?;
@@ -583,13 +618,25 @@ impl Gate {
             Reserved::Yes(reservation) => reservation,
             // It is read again, and then either refused or shortened as a private one.
             Reserved::No(NoRoom::Private) => return Ok(None),
-            Reserved::No(why) => return Err(self.no_room(job, connection, why, most, at)),
+            Reserved::No(why) => {
+                let no = self.no_room(job, connection, why, most, at);
+                // What an answer used never gives the share of a feed back, so that wait holds.
+                let is_late = matches!(
+                    no,
+                    No::Wait {
+                        why: Why::Limit,
+                        ..
+                    }
+                ) && !self.memory().has_no_room(before);
+                return if is_late { Ok(None) } else { Err(no) };
+            }
         };
         if self.is_as_before(job, ready)? {
             return Ok(Some(reservation));
         }
         self.store
             .give_back_ai(reservation, job.results, &ready.key, false)?;
+        self.money_came_back();
         Ok(None)
     }
 
@@ -599,9 +646,7 @@ impl Gate {
         let Ok((choice, connection)) = self.allowed(job) else {
             return Ok(false);
         };
-        let fetcher = self.fetcher(&connection);
-        let is_same_key = fetcher.is_some_and(|one| Arc::ptr_eq(&one, &ready.fetcher));
-        Ok(choice == ready.choice && is_same_key)
+        Ok(choice == ready.choice && self.has_same_key(&connection, ready))
     }
 
     /// The fetcher with the key of this connection, unless that is of an earlier session.
@@ -609,6 +654,19 @@ impl Gate {
         let memory = self.memory();
         let (session, fetcher) = memory.keys.get(&connection.id)?;
         (*session == connection.session()).then(|| fetcher.clone())
+    }
+
+    /// Whether the key in use for this connection is that of the request.
+    fn has_same_key(&self, connection: &AiConnection, ready: &Ready) -> bool {
+        let fetcher = self.fetcher(connection);
+        fetcher.is_some_and(|one| Arc::ptr_eq(&one, &ready.fetcher))
+    }
+
+    /// Of what was reserved, all or a part. Whoever heard that there is no room can look again.
+    fn money_came_back(&self) {
+        if self.memory().money_came_back() {
+            self.end_waits();
+        }
     }
 
     fn no_room(
@@ -673,14 +731,25 @@ impl Gate {
         answer: Result<KeyAnswer, KeyError>,
     ) -> Result<Round, No> {
         let Asked { job, ready, .. } = *asked;
-        let (id, key) = (ready.connection.id, &ready.key);
+        let (session, key) = (ready.connection.session(), &ready.key);
         let give_back = |reservation, is_final| {
             self.store
-                .give_back_ai(reservation, job.results, key, is_final)
+                .give_back_ai(reservation, job.results, key, is_final)?;
+            self.money_came_back();
+            Ok::<_, No>(())
         };
         let end = read(ready, answer);
         if !matches!(end, End::Lost | End::NotSent) {
-            self.memory().heard(id);
+            self.memory().heard(session);
+        }
+        // The user hears it at once, and nothing changes for the background: from here on all that passes is about that.
+        if job.start == Start::ByUser
+            && let Some(why) = passing(&end)
+        {
+            if !matches!(end, End::Lost) {
+                give_back(reservation, false)?;
+            }
+            return Err(No::Failed(why));
         }
         let (fault, wait) = match end {
             End::Said(said, used) => {
@@ -692,8 +761,7 @@ impl Gate {
             }
             End::NotSent => {
                 give_back(reservation, false)?;
-                let until = self.fail(ready, PauseWhy::Down, None)?;
-                return Err(stopped(job, until, Why::Down));
+                return Err(self.fail(ready, PauseWhy::Down, None)?);
             }
             End::Fault(fault, wait) => (fault, wait),
         };
@@ -702,9 +770,9 @@ impl Gate {
             Fault::FieldRefused if ready.is_bare => Some(Why::Rejected),
             Fault::Other => Some(Why::Rejected),
             Fault::TooLarge => Some(Why::TooLarge),
-            Fault::Busy => {
+            Fault::Busy if ready.body.len() > LARGE * BYTES_OF_A_TOKEN => {
                 let (size, now) = (ready.body.len(), self.now());
-                let is_too_large = self.memory().is_too_large(id, *key, size, now);
+                let is_too_large = self.memory().is_too_large(session, *key, size, now);
                 is_too_large.then_some(Why::TooLarge)
             }
             _ => None,
@@ -716,16 +784,23 @@ impl Gate {
             return Err(No::Failed(why));
         }
         let state = |state, why| -> Result<Round, No> {
-            self.store.set_ai_state(ready.connection.session(), state)?;
+            self.store.set_ai_state(session, state)?;
             Err(No::NeedsUser(why))
         };
         match fault {
             Fault::FieldRefused => {
-                let of = (id, ready.model.id.clone());
+                let of = (session.connection, ready.model.id.clone());
                 self.memory().bare.insert(of);
                 Ok(Round::Again)
             }
-            Fault::KeyRefused => state(ConnectionState::KeyRefused, Why::KeyRefused),
+            Fault::KeyRefused => {
+                let _turn = self.pausing();
+                // That was the key of before, and there is another one now.
+                if !self.has_same_key(&ready.connection, ready) {
+                    return Ok(Round::Again);
+                }
+                state(ConnectionState::KeyRefused, Why::KeyRefused)
+            }
             Fault::NotAllowed => state(ConnectionState::NotAllowed, Why::AccountNotAllowed),
             Fault::ModelGone => {
                 self.set_choice(job, ready, ChoiceState::ModelGone)?;
@@ -736,29 +811,31 @@ impl Gate {
                 // One that is over tells nothing, so it waits as after any failure.
                 let wait = until.map_or(memory::DAY, |until| until.duration_since(now));
                 let wait = Some(wait).filter(|wait| wait.is_positive());
-                let until = self.fail(ready, PauseWhy::NoMoney, wait)?;
-                Err(stopped(job, until, Why::NoMoney))
+                Err(self.fail(ready, PauseWhy::NoMoney, wait)?)
             }
             Fault::Busy => {
                 // At least a second, and longer each time.
                 let least = doubled(SECOND, self.failures(ready)?);
                 let wait = wait.map(|wait| least.max(wait.try_into().unwrap_or(memory::DAY)));
-                let until = self.fail(ready, PauseWhy::Busy, wait)?;
-                // The others have as long again to go first.
-                let now = self.now();
-                let later = until + until.duration_since(now);
-                self.memory().go_behind(id, *key, later, now);
-                Err(stopped(job, until, Why::Busy))
+                let no = self.fail(ready, PauseWhy::Busy, wait)?;
+                if let No::Wait { until, .. } = no {
+                    // The others have as long again to go first.
+                    let now = self.now();
+                    let later = until + until.duration_since(now);
+                    self.memory().go_behind(session, *key, later, now);
+                }
+                Err(no)
             }
             Fault::TooDear => {
                 let now = self.now();
-                if self.memory().is_all_too_dear(id, *key, now) {
+                if self.memory().is_all_too_dear(session, *key, now) {
                     let day = Some(memory::DAY);
-                    let until = self.fail(ready, PauseWhy::NoMoney, day)?;
-                    return Err(stopped(job, until, Why::NoMoney));
+                    return Err(self.fail(ready, PauseWhy::NoMoney, day)?);
                 }
-                let until = now + memory::DAY;
-                Err(stopped(job, until, Why::TooDear))
+                Err(No::Wait {
+                    until: now + memory::DAY,
+                    why: Why::TooDear,
+                })
             }
             // `read` makes no fault of these, and those above were final.
             Fault::Cut
@@ -779,7 +856,7 @@ impl Gate {
         used: Option<Use>,
     ) -> Result<Round, No> {
         let Asked { job, ready, .. } = *asked;
-        let (id, key) = (ready.connection.id, ready.key);
+        let (session, key) = (ready.connection.session(), ready.key);
         let is_policy = matches!(said, Said::RefusedByPolicy);
         let outcome = match said {
             Said::Complete(answer) => match (asked.checked)(&answer) {
@@ -794,18 +871,31 @@ impl Gate {
         let at = self.clock.moment();
         self.store
             .settle_ai(reservation, used.as_ref(), job.results, &key, &outcome, at)?;
-        self.memory().got_through(id, key, ready.body.len());
+        self.money_came_back();
+        self.memory().got_through(session, key, ready.body.len());
         self.works(ready)?;
         let feed = feed_of(ready);
         if is_policy {
-            let is_account = self.memory().is_refused_everywhere(id, job.kind, key, feed);
+            let is_account = self
+                .memory()
+                .is_refused_everywhere(session, job.kind, key, feed);
             if is_account {
                 self.set_choice(job, ready, ChoiceState::Paused)?;
                 return Err(No::NeedsUser(Why::JobPaused));
             }
-            return Err(stopped(job, at.now + HOUR, Why::Policy));
+            return Err(match job.start {
+                Start::ByUser => No::Failed(Why::Policy),
+                Start::Automatic => No::Wait {
+                    until: at.now + HOUR,
+                    why: Why::Policy,
+                },
+            });
         }
-        let refused = self.memory().end_refusals(id, job.kind, asked.started);
+        let started = asked.started;
+        let (refused, may_ask_again) = self.memory().end_refusals(session, job.kind, key, started);
+        if may_ask_again {
+            self.end_waits();
+        }
         for Refusal { key, feed, .. } in refused {
             self.store.end_ai_question(job.results, &key)?;
             self.count_final(job, ready, feed)?;
@@ -848,12 +938,16 @@ impl Gate {
     /// is newer, and stays.
     fn works(&self, ready: &Ready) -> Result<(), No> {
         let _turn = self.pausing();
-        let connection = self.connection(ready.connection.id)?;
-        if connection.is_some_and(|one| {
-            one.failures > 0 && (one.pause.is_none() || one.pause == ready.connection.pause)
-        }) {
+        let Some(connection) = self.connection(ready.connection.id)? else {
+            return Ok(());
+        };
+        let is_newer = connection.pause.is_some() && connection.pause != ready.connection.pause;
+        if connection.failures > 0 && !is_newer {
             let session = ready.connection.session();
             self.store.set_ai_pause(session, None, self.now())?;
+            if connection.pause.is_some() {
+                self.end_waits();
+            }
         }
         Ok(())
     }
@@ -862,15 +956,14 @@ impl Gate {
     fn lose(&self, job: &Job, ready: &Ready) -> Result<No, No> {
         let connection = &ready.connection;
         let most = ready.amount();
-        let lost = self.memory().lose(connection.id, most);
+        let lost = self.memory().lose(connection.session(), most);
         if lost.count < memory::IN_A_ROW {
-            let until = self.fail(ready, PauseWhy::Down, None)?;
-            return Ok(stopped(job, until, Why::Down));
+            return self.fail(ready, PauseWhy::Down, None);
         }
         // From an hour on, and never shorter than after any other failure.
         let more = (lost.count - memory::IN_A_ROW) as u32;
         let wait = doubled(HOUR, more).max(self.next_wait(ready)?);
-        let until = self.fail(ready, PauseWhy::Down, Some(wait))?;
+        let no = self.fail(ready, PauseWhy::Down, Some(wait))?;
         let tenth = |limit: u64, used: u64| used > limit / 10;
         let is_too_much = (most.cost.is_some()
             && tenth(self.store.ai_budget()?.month_limit, lost.cost))
@@ -878,20 +971,15 @@ impl Gate {
                 .token_limit
                 .is_some_and(|limit| tenth(limit, lost.tokens));
         if !is_too_much {
-            return Ok(stopped(job, until, Why::Down));
+            return Ok(no);
         }
         self.set_choice(job, ready, ChoiceState::Paused)?;
         Ok(No::NeedsUser(Why::JobPaused))
     }
 
-    /// Lets the connection wait: for so long, or longer after each failure. A longer pause stays. Gives the end
-    /// of the one that holds.
-    fn fail(
-        &self,
-        ready: &Ready,
-        why: PauseWhy,
-        wait: Option<SignedDuration>,
-    ) -> Result<Timestamp, No> {
+    /// Lets the connection wait: for so long, or longer after each failure. A longer pause stays. Gives
+    /// what the job hears.
+    fn fail(&self, ready: &Ready, why: PauseWhy, wait: Option<SignedDuration>) -> Result<No, No> {
         let _turn = self.pausing();
         let now = self.now();
         let wait = match wait {
@@ -911,7 +999,8 @@ impl Gate {
         if let Some(connection) = self.connection(ready.connection.id)? {
             self.memory().note(&connection);
         }
-        Ok(until)
+        let why = why.into();
+        Ok(No::Wait { until, why })
     }
 
     fn next_wait(&self, ready: &Ready) -> Result<SignedDuration, No> {
@@ -928,19 +1017,20 @@ impl Gate {
         Ok(connection.map_or(0, |one| one.failures))
     }
 
-    async fn place(&self, connection: Uuid) -> Place<'_> {
-        loop {
-            let freed = self.freed.notified();
-            tokio::pin!(freed);
-            // From now on nothing is missed.
-            freed.as_mut().enable();
-            if self.memory().take_place(connection) {
-                return Place {
-                    gate: self,
-                    connection,
-                };
-            }
-            freed.await;
+    /// In the order in which they came, but the user first.
+    async fn place(&self, connection: Uuid, start: Start) -> Place<'_> {
+        let (number, called) = self.memory().stand_in_line(connection, start);
+        let _waits = Waits {
+            gate: self,
+            connection,
+            number,
+        };
+        while !self.memory().take_place(connection, number) {
+            called.notified().await;
+        }
+        Place {
+            gate: self,
+            connection,
         }
     }
 
@@ -953,7 +1043,7 @@ impl Gate {
         self.clock.moment().now
     }
 
-    /// Whoever holds it is the only one to look at a pause and change it.
+    /// Whoever holds it is the only one to look at a pause, or at which key was refused, and change it.
     fn pausing(&self) -> MutexGuard<'_, ()> {
         self.pauses.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -964,11 +1054,14 @@ impl Gate {
     }
 }
 
-/// The user hears at once that it failed, and background work until when it waits.
-fn stopped(job: &Job, until: Timestamp, why: Why) -> No {
-    match job.start {
-        Start::ByUser => No::Failed(why),
-        Start::Automatic => No::Wait { until, why },
+/// Why there was no answer, when it can come at another time without anybody doing something.
+fn passing(end: &End) -> Option<Why> {
+    match end {
+        End::Lost | End::NotSent => Some(Why::Down),
+        End::Fault(Fault::Busy, _) => Some(Why::Busy),
+        End::Fault(Fault::NoMoney { .. }, _) => Some(Why::NoMoney),
+        End::Fault(Fault::TooDear, _) => Some(Why::TooDear),
+        End::Said(..) | End::Fault(..) => None,
     }
 }
 
@@ -1027,14 +1120,34 @@ fn is_too_long(ready: &Ready) -> bool {
     bytes > MAX_REQUEST || is_too_long
 }
 
-/// Tells a question from all others, by all that its answer depends on. Each part has its length before it, so no
-/// two questions give the same text.
+/// Tells a question from all others, by all that its answer depends on, also the limits that only we check. Each part
+/// has its length before it, so no two questions give the same text. A new field does not compile until somebody
+/// decides whether it belongs here.
 fn key_of(job: &Job, model: &str, text: &str) -> Key {
+    let Job {
+        rules,
+        schema,
+        max_answer,
+        // The text is what is left of the articles, and the others change no answer.
+        articles: _,
+        max_input: _,
+        kind: _,
+        start: _,
+        payer: _,
+        max_paid: _,
+        results: _,
+    } = job;
+    let Rules {
+        version,
+        text: words,
+        topics,
+    } = rules;
+    let version = version.to_string();
+    let topics = topics.join("\n");
+    let schema = schema.with_limits().to_string();
+    let longest = max_answer.to_string();
+    let parts = [text, model, &version, words, &topics, &schema, &longest];
     let mut hash = Sha256::new();
-    let version = job.rules.version.to_string();
-    let topics = job.rules.topics.join("\n");
-    let schema = job.schema.json().to_string();
-    let parts = [text, model, &version, job.rules.text, &topics, &schema];
     for part in parts {
         hash.update((part.len() as u64).to_le_bytes());
         hash.update(part);

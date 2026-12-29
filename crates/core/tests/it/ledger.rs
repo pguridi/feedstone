@@ -664,6 +664,41 @@ fn old_use_goes_only_after_an_answer_and_its_sum_stays() {
     assert_eq!(t.cost(at(later)), 1);
 }
 
+/// Whatever its kind, also one that this version does not know: nobody has to keep a list of them.
+#[test]
+fn try_again_reaches_every_job_of_its_connection() {
+    let t = TestStore::new();
+    let (ai, other) = (t.openai(), t.plan());
+    let add = |job: &str, connection: Uuid, state: &str| {
+        let sql =
+            "INSERT INTO ai_choice (job, connection_id, model, state) VALUES (?1, ?2, 'a', ?3)";
+        let row = rusqlite::params![job, connection.as_bytes(), state];
+        t.sql().execute(sql, row).unwrap();
+    };
+    add("labels", ai, "paused");
+    add("later", ai, "paused");
+    add("gone", ai, "model_gone");
+    add("other", other, "paused");
+    let now = at("2026-12-10T12:00:00Z").now;
+    let old = t.session(ai);
+    let pause = Pause {
+        until: now + SignedDuration::from_hours(1),
+        why: PauseWhy::Busy,
+    };
+    t.store.set_ai_pause(old, Some(pause), now).unwrap();
+    assert!(t.store.end_ai_pauses(old).unwrap());
+    let sql = "SELECT group_concat(job || ' ' || state, ', ' ORDER BY job) FROM ai_choice";
+    let states: String = t.sql().query_row(sql, [], |row| row.get(0)).unwrap();
+    assert_eq!(
+        states,
+        "gone model_gone, labels ready, later ready, other paused"
+    );
+    let one = t.connection(ai, now);
+    assert_eq!((one.pause, one.failures), (None, 0));
+    t.store.disconnect_ai(ai).unwrap();
+    assert!(!t.store.end_ai_pauses(old).unwrap());
+}
+
 /// Each jump makes the use of the real month old. It counts again when the clock is right.
 #[test]
 fn a_clock_that_is_ahead_spends_the_month_only_once_more() {

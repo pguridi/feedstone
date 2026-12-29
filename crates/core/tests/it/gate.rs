@@ -866,7 +866,8 @@ async fn a_long_article_loses_its_end_and_an_empty_one_is_not_asked_about() {
     let mut empty = entry("empty", String::new());
     (empty.metadata.title, empty.blocks) = (None, vec![]);
     let empty = w.t.created(empty);
-    assert_eq!(w.label(empty).await, Err(No::LeftOut));
+    // Its text can still come. That of one that is not there cannot.
+    assert_eq!(w.label(empty).await, Err(No::NoWords));
     assert_eq!(w.label(Uuid::now_v7()).await, Err(No::LeftOut));
     assert_eq!(w.server.sent(), 1);
 }
@@ -899,10 +900,29 @@ async fn another_text_model_or_rule_is_another_question() {
     let mut newer = labels(story);
     newer.rules.version = 2;
     assert_eq!(w.run(newer).await, law());
+    // Also with other limits, which the provider does not see.
+    let longer = Job {
+        max_answer: 201,
+        ..labels(story)
+    };
+    assert_eq!(w.run(longer).await, law());
+    static MORE: LazyLock<Schema> = LazyLock::new(|| {
+        let topic = Schema::OneOf(vec!["law", "economy"]);
+        let list = Schema::List {
+            of: Box::new(topic),
+            max: 1,
+        };
+        Schema::Object(vec![("topics", list)])
+    });
+    let fewer = Job {
+        schema: &MORE,
+        ..labels(story)
+    };
+    assert_eq!(w.run(fewer).await, law());
     w.offer(model("claude-haiku-5-5", Thinking::Off));
     w.choose("claude-haiku-5-5");
     assert_eq!(w.label(story).await, law());
-    assert_eq!(w.server.sent(), 3);
+    assert_eq!(w.server.sent(), 5);
 }
 
 #[tokio::test]
@@ -1243,7 +1263,11 @@ async fn a_permit_works_once() {
         ..most
     };
     let tokens = Amount { cost: None, ..most };
-    for small in [less, tokens] {
+    let short = Amount {
+        tokens: most.tokens - 1,
+        ..most
+    };
+    for small in [less, tokens, short] {
         let asked = ask("aa", Some(Permit::for_one(small))).await;
         assert_eq!(asked, Err(No::AboveLimit { most }));
     }
@@ -1258,6 +1282,30 @@ async fn a_permit_works_once() {
     let asked = ask("dd", Some(Permit::for_one(most))).await;
     assert!(matches!(asked, Err(No::AboveLimit { most: more }) if more.tokens > most.tokens));
     assert_eq!(w.server.sent(), 3);
+}
+
+/// Nobody was asked about what runs by itself.
+#[tokio::test]
+async fn a_permit_is_only_for_what_the_user_starts() {
+    let w = World::new().await;
+    w.store.set_ai_month_limit(0).unwrap();
+    let all = Amount {
+        tokens: u64::MAX,
+        cost: Some(u64::MAX),
+    };
+    let job = labels(w.story("a"));
+    let asked: Result<Labels, No> = w.gate.run(&job, Some(Permit::for_one(all))).await;
+    assert!(
+        matches!(
+            asked,
+            Err(No::Wait {
+                why: Why::Limit,
+                ..
+            })
+        ),
+        "{asked:?}"
+    );
+    assert_eq!(w.server.sent(), 0);
 }
 
 /// The permit does not open any other door.
@@ -1797,8 +1845,12 @@ async fn without_a_connection_nothing_counts() {
 #[tokio::test]
 async fn an_article_that_is_too_large_holds_up_nobody() {
     let w = World::new().await;
-    let text = "large ".repeat(300);
+    let text = "large ".repeat(6_000);
     let large = w.t.created(worded(w.t.new_feed("news"), "large", text));
+    let whole = || Job {
+        max_input: 36_000,
+        ..labels(large)
+    };
     w.server
         .does(|asked| match article_in(asked).contains("large") {
             true => reply(429, ""),
@@ -1808,7 +1860,7 @@ async fn an_article_that_is_too_large_holds_up_nobody() {
     let mut end = None;
     // As a feature that always begins with the same one.
     for _ in 0..200 {
-        match w.label(large).await {
+        match w.run(whole()).await {
             Err(No::Failed(why)) => {
                 end = Some(why);
                 break;
@@ -1826,7 +1878,27 @@ async fn an_article_that_is_too_large_holds_up_nobody() {
     // Three times, and it paused nobody at its end.
     assert_eq!(w.server.sent(), others + 3);
     assert_eq!((w.pause(), w.cost()), (None, others as u64 * GOOD));
-    assert_eq!(w.label(large).await, Err(No::LeftOut));
+    assert_eq!(w.run(whole()).await, Err(No::LeftOut));
+}
+
+/// The same with an article of the usual length: then the provider is only busy.
+#[tokio::test]
+async fn a_small_article_is_never_too_large() {
+    let w = World::new().await;
+    let unlucky = w.story("unlucky-with-a-longer-name");
+    w.server
+        .does(|asked| match article_in(asked).contains("unlucky") {
+            true => reply(429, ""),
+            false => good(),
+        });
+    for n in 0..10 {
+        let asked = w.label(unlucky).await;
+        assert!(matches!(asked, Err(No::Wait { .. })), "{asked:?}");
+        w.clock.pass(DAY);
+        assert_eq!(w.label(w.story(&format!("{n}"))).await, law());
+    }
+    assert_eq!(w.server.sent(), 20);
+    assert!(!w.is_final());
 }
 
 /// What gets through somewhere else says nothing about this provider.
@@ -1852,10 +1924,14 @@ async fn another_connection_makes_no_article_too_large() {
         true => reply(200, chat(FITS, Value::Null)),
         false => reply(429, ""),
     });
-    let text = "large ".repeat(500);
+    let text = "large ".repeat(6_000);
     let large = w.t.created(worded(w.t.new_feed("news"), "large", text));
     for n in 0..6 {
-        let asked = w.label(large).await;
+        let whole = Job {
+            max_input: 36_000,
+            ..labels(large)
+        };
+        let asked = w.run(whole).await;
         assert!(matches!(asked, Err(No::Wait { .. })), "{asked:?}");
         let small = Job {
             kind,
@@ -1941,7 +2017,7 @@ async fn one_that_is_too_dear_waits_alone() {
     assert_eq!(w.pause(), None);
 }
 
-/// It is final as soon as another article got through after it.
+/// When another article got through after it, it is asked once more, and then it is final.
 #[tokio::test]
 async fn a_flagged_article_stops_only_itself() {
     let w = World::new().await;
@@ -1955,9 +2031,139 @@ async fn a_flagged_article_stops_only_itself() {
     assert_eq!(w.label(flagged).await, w.wait(HOUR, Why::Policy));
     assert!(!w.is_final() && w.pause().is_none());
     assert_eq!(w.label(w.story("other")).await, law());
+    // It could have been the account, so this is the second try.
+    assert_eq!(w.label(flagged).await, w.wait(HOUR, Why::Policy));
+    assert_eq!(w.label(flagged).await, w.wait(HOUR, Why::Policy));
+    assert!(!w.is_final());
+    assert_eq!(w.label(w.story("more")).await, law());
     assert_eq!(w.label(flagged).await, Err(No::LeftOut));
-    assert_eq!(w.server.sent(), 2);
+    assert_eq!(w.server.sent(), 4);
     assert_eq!(w.choice(), ChoiceState::Ready);
+}
+
+/// Once more, also when the job allows many payments.
+#[tokio::test]
+async fn a_flagged_article_is_asked_once_more_and_not_until_it_is_paid_up() {
+    let w = World::new().await;
+    w.server
+        .does(|asked| match article_in(asked).contains("flagged") {
+            true => error(400, "cyber_policy"),
+            false => good(),
+        });
+    let flagged = w.story("flagged");
+    let many = || Job {
+        max_paid: 9,
+        ..labels(flagged)
+    };
+    for n in 0..2 {
+        assert_eq!(w.run(many()).await, w.wait(HOUR, Why::Policy));
+        // What the user tries meanwhile tells nothing new.
+        let by_hand = w.run(by_user(many())).await;
+        assert_eq!(by_hand, Err(No::Failed(Why::Policy)));
+        assert!(!w.is_final());
+        assert_eq!(w.label(w.story(&format!("{n}"))).await, law());
+    }
+    assert_eq!(w.run(many()).await, Err(No::LeftOut));
+    assert_eq!(w.server.sent(), 6);
+}
+
+/// An answer to the refused question itself is no reason to end it.
+#[tokio::test]
+async fn a_flagged_article_that_gets_an_answer_is_not_final() {
+    let w = World::new().await;
+    let flagged = w.story("flagged");
+    for n in 0..2 {
+        w.server.says(error(400, "cyber_policy"));
+        assert_eq!(w.label(flagged).await, w.wait(HOUR, Why::Policy));
+        w.server.says(good());
+        if n == 0 {
+            assert_eq!(w.label(w.story("other")).await, law());
+        }
+    }
+    let more = Job {
+        max_paid: 3,
+        ..by_user(labels(flagged))
+    };
+    assert_eq!(w.run(more).await, law());
+    assert!(!w.is_final());
+}
+
+/// All articles of a feed were refused because of the account. With another key they get another chance.
+#[tokio::test]
+async fn refusals_are_forgotten_with_their_session() {
+    let mut w = World::new().await;
+    w.server.says(error(400, "cyber_policy"));
+    let stories: Vec<_> = (0..10).map(|n| w.story(&format!("story-{n}"))).collect();
+    for story in &stories {
+        assert_eq!(w.label(*story).await, w.wait(HOUR, Why::Policy));
+    }
+    w.connect_again();
+    w.server.says(good());
+    assert_eq!(w.label(w.story("other")).await, law());
+    for story in stories {
+        assert_eq!(w.label(story).await, law());
+    }
+}
+
+/// A refusal at one connection says nothing about another one that has a model of the same name.
+#[tokio::test]
+async fn a_refusal_belongs_to_its_connection() {
+    let w = World::new().await;
+    w.server.says(error(400, "cyber_policy"));
+    let story = w.story("a");
+    assert_eq!(w.label(story).await, w.wait(HOUR, Why::Policy));
+    let address = url(&w.server.address);
+    let other = w
+        .store
+        .connect_ai(Provider::Own, &address, PaidBy::Nothing, Reach::Home)
+        .unwrap();
+    w.gate.set_key(other, None).unwrap();
+    w.offer_own(other.connection);
+    w.store.set_ai_automatic(JobKind::Labels, true).unwrap();
+    w.server.says(reply(200, chat(FITS, Value::Null)));
+    assert_eq!(w.label(story).await, law());
+}
+
+/// A refusal that comes after the user connected again is still about the account of before.
+#[tokio::test]
+async fn a_late_refusal_says_nothing_about_a_new_session() {
+    let mut w = World::new().await;
+    w.server.says(Reply {
+        after: Duration::from_millis(150),
+        ..error(400, "cyber_policy")
+    });
+    let story = w.story("a");
+    let late = w.start(labels(story));
+    w.heard(1).await;
+    w.connect_again();
+    w.server.says(good());
+    // The gate has seen the new session when the old answer comes.
+    assert_eq!(w.label(w.story("b")).await, law());
+    assert!(late.await.unwrap().is_err());
+    assert_eq!(w.label(story).await, law());
+}
+
+/// Its question is always the same, so a refusal must not block it.
+#[tokio::test]
+async fn what_the_user_starts_passes_a_refusal_by_policy() {
+    let w = World::new().await;
+    w.server.says(error(400, "cyber_policy"));
+    let story = w.story("a");
+    assert_eq!(w.label(story).await, w.wait(HOUR, Why::Policy));
+    let asked = w.run(by_user(labels(story))).await;
+    assert_eq!(asked, Err(No::Failed(Why::Policy)));
+    assert_eq!(w.server.sent(), 2);
+    // Not more often than it may be paid, and it is not lost by that.
+    let asked = w.run(by_user(labels(story))).await;
+    assert_eq!(asked, Err(No::Failed(Why::Policy)));
+    assert_eq!(w.server.sent(), 2);
+    assert!(!w.is_final());
+    let more = Job {
+        max_paid: 3,
+        ..by_user(labels(story))
+    };
+    w.server.says(good());
+    assert_eq!(w.run(more).await, law());
 }
 
 /// Also when it may not be asked again: whether it was the article is not known before that.
@@ -1993,6 +2199,9 @@ async fn an_older_request_makes_no_refusal_final() {
     let flagged = w.story("flagged");
     assert_eq!(w.label(flagged).await, w.wait(HOUR, Why::Policy));
     assert_eq!(older.await.unwrap(), law());
+    // It still waits, and is not even asked once more.
+    assert_eq!(w.label(flagged).await, w.wait(HOUR, Why::Policy));
+    assert_eq!(w.server.sent(), 2);
     assert!(!w.is_final());
 }
 
@@ -2108,6 +2317,391 @@ async fn an_outage_does_not_use_up_the_month() {
         w.server.says(reply(500, ""));
         assert_eq!(w.label(w.story("bad")).await, w.wait(MINUTE, Why::Down));
     }
+}
+
+/// A slow request that began before the pause knows nothing about it.
+#[tokio::test]
+async fn an_older_success_does_not_end_a_newer_pause() {
+    let w = World::new().await;
+    w.server
+        .does(|asked| match article_in(asked).contains("slow") {
+            true => Reply {
+                after: Duration::from_millis(150),
+                ..good()
+            },
+            false => reply(429, ""),
+        });
+    let slow = w.start(labels(w.story("slow")));
+    w.heard(1).await;
+    let waits = w.wait(MINUTE, Why::Busy);
+    assert_eq!(w.label(w.story("busy")).await, waits);
+    assert_eq!(slow.await.unwrap(), law());
+    w.server.says(good());
+    assert_eq!(w.label(w.story("other")).await, waits);
+}
+
+/// Both were on their way, and the one with the shorter wait answers last.
+#[tokio::test]
+async fn a_longer_pause_stays() {
+    let w = World::new().await;
+    w.server
+        .does(|asked| match article_in(asked).contains("slow") {
+            true => Reply {
+                after: Duration::from_millis(150),
+                ..reply(429, "")
+            },
+            false => Reply {
+                headers: "retry-after: 3600\r\n",
+                ..reply(429, "")
+            },
+        });
+    let slow = w.start(labels(w.story("slow")));
+    w.heard(1).await;
+    assert_eq!(w.label(w.story("busy")).await, w.wait(HOUR, Why::Busy));
+    assert_eq!(slow.await.unwrap(), w.wait(HOUR, Why::Busy));
+    assert_eq!(w.pause().unwrap().until, w.clock.now() + HOUR);
+}
+
+/// The same with both answers at the same moment, on two threads, again and again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn of_two_pauses_at_once_the_longer_one_stays() {
+    let w = World::new().await;
+    w.server
+        .does(|asked| match article_in(asked).contains("short") {
+            true => reply(429, ""),
+            false => Reply {
+                headers: "retry-after: 3600\r\n",
+                ..reply(429, "")
+            },
+        });
+    for n in 0..150 {
+        let both = ["short", "long"].map(|name| w.story(&format!("{name}-{n}")));
+        for one in both.map(|story| w.start(labels(story))) {
+            assert!(one.await.unwrap().is_err());
+        }
+        // The long one may have come too late to be sent.
+        if w.server.sent() % 2 == 0 {
+            assert_eq!(w.pause().unwrap().until, w.clock.now() + HOUR, "{n}");
+        }
+        w.server.state.lock().unwrap().bodies.clear();
+        w.gate.try_again(w.session.connection).unwrap();
+    }
+}
+
+/// Any answer shows that the connection works, so the lost ones are no longer in a row.
+#[tokio::test]
+async fn an_error_that_arrives_ends_a_row_of_lost_answers() {
+    let w = World::new().await;
+    for (n, (status, minutes)) in [(500, 1), (500, 2), (429, 4), (500, 8)]
+        .into_iter()
+        .enumerate()
+    {
+        w.server.says(reply(status, ""));
+        let asked = w.label(w.story(&format!("{n}"))).await;
+        let time = asked.map_err(|no| match no {
+            No::Wait { until, .. } => until.duration_since(w.clock.now()),
+            other => panic!("{other:?}"),
+        });
+        assert_eq!(time, Err(minutes * MINUTE), "{n}");
+        w.clock.pass(minutes * MINUTE);
+    }
+}
+
+#[tokio::test]
+async fn lost_answers_are_remembered_after_a_restart() {
+    let mut w = World::new().await;
+    w.server.says(reply(500, ""));
+    for (name, minutes) in [("a", 1), ("b", 2)] {
+        let expected = w.wait(minutes * MINUTE, Why::Down);
+        assert_eq!(w.label(w.story(name)).await, expected);
+        w.clock.pass(minutes * MINUTE);
+    }
+    w.restart();
+    // The third in a row.
+    assert_eq!(w.label(w.story("c")).await, w.wait(HOUR, Why::Down));
+}
+
+#[tokio::test]
+async fn nothing_waits_in_a_new_session() {
+    let mut w = World::new().await;
+    w.server.says(reply(429, ""));
+    let story = w.story("a");
+    assert_eq!(w.label(story).await, w.wait(MINUTE, Why::Busy));
+    w.connect_again();
+    w.server.says(good());
+    // It would still be behind the others.
+    assert_eq!(w.label(story).await, law());
+}
+
+#[tokio::test]
+async fn try_again_begins_the_count_of_final_ones_again() {
+    let w = World::new().await;
+    w.server.says(reply(400, ""));
+    for n in 0..20 {
+        if n == 19 {
+            w.gate.try_again(w.session.connection).unwrap();
+        }
+        let story = w.article(&format!("feed-{}", n % 5), &format!("{n}"));
+        assert!(w.label(story).await.is_err());
+    }
+    assert_eq!(w.choice(), ChoiceState::Ready);
+}
+
+/// The user may try as often as they want: the background waits no longer for it, and loses nothing.
+#[tokio::test]
+async fn tries_of_the_user_do_not_lengthen_the_wait_of_the_background() {
+    for (answer, why) in [
+        (reply(429, ""), Why::Busy),
+        (reply(500, ""), Why::Down),
+        (error(429, "credit_balance_exhausted"), Why::NoMoney),
+    ] {
+        let w = World::new().await;
+        w.server.says(reply(429, ""));
+        assert_eq!(w.label(w.story("a")).await, w.wait(MINUTE, Why::Busy));
+        let before = (w.pause(), w.connection().failures);
+        w.server.says(answer);
+        for n in 0..11 {
+            let story = w.story(&format!("by-hand-{n}"));
+            let asked = w.run(by_user(labels(story))).await;
+            assert_eq!(asked, Err(No::Failed(why)));
+        }
+        assert_eq!((w.pause(), w.connection().failures), before);
+        assert_eq!(w.choice(), ChoiceState::Ready);
+        w.clock.pass(MINUTE);
+        w.server.says(reply(500, ""));
+        // The second failure of the background.
+        assert_eq!(w.label(w.story("b")).await, w.wait(2 * MINUTE, Why::Down));
+    }
+}
+
+// ---- Places
+
+/// Asks for these one after the other while both places are taken, and tells the order in which they were sent.
+async fn order_of(w: &World, jobs: Vec<(String, bool)>) -> Vec<String> {
+    w.server.says(Reply {
+        after: Duration::from_millis(300),
+        ..good()
+    });
+    let mut asked = vec![
+        w.start(labels(w.story("first"))),
+        w.start(labels(w.story("second"))),
+    ];
+    w.heard(2).await;
+    for (name, is_by_user) in jobs {
+        let job = labels(w.story(&name));
+        asked.push(w.start(if is_by_user { by_user(job) } else { job }));
+        // Until it stands in the line.
+        for _ in 0..5 {
+            tokio::task::yield_now().await;
+        }
+    }
+    assert_eq!(w.server.sent(), 2);
+    w.server.says(Reply {
+        after: Duration::from_millis(2),
+        ..good()
+    });
+    for one in asked {
+        assert_eq!(one.await.unwrap(), law());
+    }
+    let state = w.server.state.lock().unwrap();
+    let sent = state.bodies[2..].iter().map(|body| {
+        let text = article_in(&serde_json::from_str(body).unwrap());
+        text.lines().next().unwrap().to_owned()
+    });
+    sent.collect()
+}
+
+/// Two go at once, so neighbours may change their places.
+#[track_caller]
+fn about(sent: &[String], name: &str, place: usize) {
+    let found = sent.iter().position(|one| one == name).unwrap();
+    assert!(
+        found.abs_diff(place) <= 1,
+        "{name} was number {found}: {sent:?}"
+    );
+}
+
+#[tokio::test]
+async fn places_are_given_in_order() {
+    let w = World::new().await;
+    let names: Vec<_> = (0..40).map(|n| format!("story-{n}")).collect();
+    let jobs = names.iter().map(|name| (name.clone(), false)).collect();
+    let sent = order_of(&w, jobs).await;
+    for (n, name) in names.iter().enumerate() {
+        about(&sent, name, n);
+    }
+}
+
+/// Also when the user asks for more and more, the background gets each fourth place.
+#[tokio::test]
+async fn the_user_goes_first_and_the_background_gets_its_turn() {
+    let w = World::new().await;
+    let background = (0..10).map(|n| (format!("background-{n}"), false));
+    let by_hand = (0..12).map(|n| (format!("by-hand-{n}"), true));
+    let sent = order_of(&w, background.chain(by_hand).collect()).await;
+    for n in 0..12 {
+        about(&sent, &format!("by-hand-{n}"), n + n / 3);
+    }
+    for n in 0..4 {
+        about(&sent, &format!("background-{n}"), 4 * n + 3);
+    }
+}
+
+/// The user asks for an article that the background already waits to ask about, far behind.
+#[tokio::test]
+async fn the_user_does_not_wait_behind_the_same_question() {
+    let w = World::new().await;
+    let mut jobs: Vec<_> = (0..20).map(|n| (format!("story-{n}"), false)).collect();
+    jobs.push(("story-19".into(), true));
+    let sent = order_of(&w, jobs).await;
+    assert_eq!(sent.len(), 20, "it was paid twice");
+    about(&sent, "story-19", 0);
+}
+
+/// Those that are dropped while they wait leave the line, wherever they stand.
+#[tokio::test]
+async fn who_leaves_the_line_holds_up_nobody() {
+    let w = World::new().await;
+    w.server.says(Reply {
+        after: Duration::from_millis(100),
+        ..good()
+    });
+    let running = [w.start(labels(w.story("a"))), w.start(labels(w.story("b")))];
+    w.heard(2).await;
+    let waits: Vec<_> = (0..9)
+        .map(|n| w.start(labels(w.story(&format!("story-{n}")))))
+        .collect();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    for (n, one) in waits.iter().enumerate() {
+        if n % 3 != 1 {
+            one.abort();
+        }
+    }
+    for one in running {
+        assert_eq!(one.await.unwrap(), law());
+    }
+    for (n, one) in waits.into_iter().enumerate() {
+        match one.await {
+            Ok(answer) => assert_eq!(answer, law()),
+            Err(error) => assert!(error.is_cancelled() && n % 3 != 1),
+        }
+    }
+    assert_eq!(w.server.sent(), 5);
+    assert_eq!(w.server.state.lock().unwrap().most_at_once, 2);
+}
+
+// ---- The end of a wait
+
+#[tokio::test]
+async fn who_sleeps_hears_that_a_wait_ended_early() {
+    let w = World::new().await;
+    let news = w.gate.ended_waits();
+    let mut hears = news.clone();
+    let mut heard = || {
+        let is_new = hears.has_changed().unwrap();
+        hears.mark_unchanged();
+        is_new
+    };
+    // A usual success ends nothing.
+    assert_eq!(w.label(w.story("a")).await, law());
+    assert!(!heard());
+
+    w.server.says(reply(429, ""));
+    assert!(w.label(w.story("b")).await.is_err());
+    assert!(!heard());
+    w.gate.try_again(w.session.connection).unwrap();
+    assert!(heard(), "try again");
+
+    assert!(w.label(w.story("b")).await.is_err());
+    w.server.says(good());
+    assert_eq!(w.run(by_user(labels(w.story("c")))).await, law());
+    assert!(heard(), "a success of the user");
+
+    w.server.says(error(400, "cyber_policy"));
+    assert!(w.label(w.story("flagged")).await.is_err());
+    assert!(!heard());
+    w.server.says(good());
+    assert_eq!(w.label(w.story("d")).await, law());
+    assert!(heard(), "a refusal");
+
+    w.gate.end_waits();
+    assert!(heard(), "whoever changed something");
+}
+
+/// What is reserved fills the limit, so another one hears that it waits until the next month. Then most of it
+/// comes back.
+#[tokio::test]
+async fn who_sleeps_hears_that_money_came_back() {
+    let w = World::new().await;
+    assert_eq!(w.label(w.story("0")).await, law());
+    w.store.set_ai_month_limit(GOOD + reserved(&w)).unwrap();
+    w.server.says(Reply {
+        after: Duration::from_millis(100),
+        ..good()
+    });
+    let mut news = w.gate.ended_waits();
+    let first = w.start(labels(w.story("1")));
+    w.heard(2).await;
+    let story = w.story("2");
+    let asked = w.label(story).await;
+    assert!(
+        matches!(
+            asked,
+            Err(No::Wait {
+                why: Why::Limit,
+                ..
+            })
+        ),
+        "{asked:?}"
+    );
+    let heard = tokio::time::timeout(Duration::from_secs(10), news.changed()).await;
+    heard.expect("nobody said it").unwrap();
+    assert_eq!(first.await.unwrap(), law());
+    w.store.set_ai_month_limit(2 * GOOD + reserved(&w)).unwrap();
+    assert_eq!(w.label(story).await, law());
+    // With nobody waiting for it, it is no news.
+    news.mark_unchanged();
+    w.store.set_ai_month_limit(DOLLAR).unwrap();
+    assert_eq!(w.label(w.story("3")).await, law());
+    assert!(!news.has_changed().unwrap());
+}
+
+/// The money comes back just after the ledger said that there is none, and before anybody could wait for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn money_that_comes_back_at_the_last_moment_is_not_missed() {
+    /// Waits when it is asked for the next month, until that has happened.
+    struct Slow(Hand, Arc<Store>);
+    impl Clock for Slow {
+        fn moment(&self) -> Moment {
+            self.0.moment()
+        }
+        fn start_of(&self, day: Date) -> Timestamp {
+            let cost = || self.1.ai_use(self.moment()).unwrap()[0].month.cost;
+            for _ in 0..1_000 {
+                if cost() == 2 * GOOD {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // The gate hears of it a moment after the ledger.
+            std::thread::sleep(Duration::from_millis(50));
+            self.0.start_of(day)
+        }
+    }
+    let mut w = World::new().await;
+    assert_eq!(w.label(w.story("0")).await, law());
+    w.store.set_ai_month_limit(2 * GOOD + reserved(&w)).unwrap();
+    let clock = Box::new(Slow(w.clock.clone(), w.store.clone()));
+    w.gate = Arc::new(Gate::with_limits(w.store.clone(), clock, LIMITS));
+    w.gate.set_key(w.session, Secret::new(KEY)).unwrap();
+    w.server.says(Reply {
+        after: Duration::from_millis(200),
+        ..good()
+    });
+    let first = w.start(labels(w.story("1")));
+    w.heard(2).await;
+    assert_eq!(w.label(w.story("2")).await, law());
+    assert_eq!(first.await.unwrap(), law());
 }
 
 // ---- Every way out
@@ -2249,6 +2843,31 @@ async fn slow_cut_and_huge_answers_keep_their_reservation() {
 
 // ---- Keys
 
+/// A token is renewed within a session. A late 401 is about the one before.
+#[tokio::test]
+async fn a_late_401_does_not_stop_a_renewed_key() {
+    let w = World::new().await;
+    w.server.says(Reply {
+        after: Duration::from_millis(100),
+        ..reply(401, "")
+    });
+    let story = w.story("a");
+    let late = w.start(labels(story));
+    w.heard(1).await;
+    w.gate.set_key(w.session, Secret::new("renewed")).unwrap();
+    w.server.says(good());
+    // It is asked again with the new one.
+    assert_eq!(late.await.unwrap(), law());
+    assert_eq!(w.connection().state, ConnectionState::Connected);
+    assert_eq!((w.server.sent(), w.cost()), (2, GOOD));
+    let head = w.server.state.lock().unwrap().heads[1].clone();
+    assert!(head.contains("bearer renewed"), "{head}");
+    // One of the key that is in use stops it.
+    w.server.says(reply(401, ""));
+    let asked = w.label(w.story("b")).await;
+    assert_eq!(asked, Err(No::NeedsUser(Why::KeyRefused)));
+}
+
 #[tokio::test]
 async fn an_outdated_key_is_not_taken_or_used() {
     let w = World::new().await;
@@ -2276,6 +2895,15 @@ async fn an_outdated_key_is_not_taken_or_used() {
 }
 
 impl World {
+    /// The user connects the same one again, with another key.
+    fn connect_again(&mut self) {
+        let sql = "UPDATE ai_connection SET session = session + 1, paused_until = NULL,
+            paused_why = NULL, failures = 0";
+        self.t.change(sql);
+        self.session = self.connection().session();
+        self.gate.set_key(self.session, Secret::new("new")).unwrap();
+    }
+
     /// Lets this connection do the labels, with a model that its last list never had.
     fn offer_own(&self, id: Uuid) {
         let sql = "INSERT INTO ai_model SELECT ?1, model, 0, about FROM ai_model";

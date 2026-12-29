@@ -581,6 +581,24 @@ impl Store {
         })
     }
 
+    /// The user says "Try again": ends the pause of a connection and that of all its jobs, whatever their kind. Tells
+    /// whether the news still fits, as `set_ai_state`.
+    pub fn end_ai_pauses(&self, session: AiSession) -> Result<bool, StoreError> {
+        let id = Id(session.connection);
+        self.if_current(session, |tx| {
+            tx.execute(
+                "UPDATE ai_connection SET paused_until = NULL, paused_why = NULL, failures = 0
+                 WHERE id = ?1",
+                [id],
+            )?;
+            tx.execute(
+                "UPDATE ai_choice SET state = ?2 WHERE connection_id = ?1 AND state = ?3",
+                params![id, ChoiceState::Ready, ChoiceState::Paused],
+            )?;
+            Ok(true)
+        })
+    }
+
     /// Does this in one transaction if the session is still that of its connection. `act` tells whether the rest fits.
     fn if_current(
         &self,
