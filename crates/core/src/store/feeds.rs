@@ -544,8 +544,9 @@ pub(super) fn add_feed(
 /// chosen for it. Only a private one stays private, or an export would show it to others without a
 /// word. One that is present stays as it is, and the answer is false. A stopped one counts as new for
 /// its server either way: following it again is how the user says that it works. Then `site`
-/// takes the place of the one that is known, also when it is none. All that is lost or noted here has to be in
-/// `Removed` or `NotedOwner`, for the Undo of a replacement.
+/// takes the place of the one that is known, also when it is none. What a removed feed loses here has to be in
+/// `Removed`, for the Undo of a replacement. A new owner that is noted stays, and one that is followed keeps its new
+/// site and icon too.
 pub(super) fn start_subscription(
     tx: &Transaction,
     feed: Uuid,
