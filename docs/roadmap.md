@@ -26,6 +26,9 @@ Work top to bottom. Each phase gets its own plan in `docs/superpowers/plans/`.
 - [x] Earlier versions of an article: kept when a site changes its text, then shown, compared and switched. Plan: `docs/superpowers/plans/2026-12-28-article-versions.md`, whose Task 7 has the numbers of the test of the whole and what is left
 
 **Phase 2: triage**
+
+Its split into 2a to 2d, and the plan for 2a (your topics, without a key), wait for the owner's approval: `docs/superpowers/plans/2026-12-29-phase-2a-topics.md`.
+
 - [ ] Embeddings and labels
 - [ ] Ranking with reasons
 - [ ] Summaries and digest
