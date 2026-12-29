@@ -5,10 +5,11 @@ import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { ArticleView, ErrorCode } from "@/api";
 import { useApi } from "@/api/context";
+import { SurfaceContext } from "@/components/surface";
 import { Button } from "@/components/ui/button";
 import type { ReaderSlot } from "@/layouts/types";
 import { useSettings } from "@/settings/context";
-import { surfaceStyle } from "./appearance";
+import { surfaces } from "./appearance";
 import { Article } from "./Article";
 import type { ArticleActions, ShowIn } from "./blocks/context";
 import { Boundary } from "./Boundary";
@@ -171,66 +172,69 @@ export function Reader({ articleId, actions, onBack, onOtherText }: ComponentPro
     setAttempt((n) => n + 1);
   };
 
+  const colours = surfaces[reading?.background ?? "auto"];
+
   return (
-    <section
-      ref={surface}
-      tabIndex={0}
-      aria-labelledby={article && (!view ? titleId : view.kind === "old" ? `${viewId} ${versionId}` : viewId)}
-      style={reading && surfaceStyle(reading)}
-      // With `dark`, its shared components use their dark variants too. The scroll padding keeps a
-      // focused link clear of its address, as the one above does of the toolbar. `keepPlace` replaces
-      // overflow-anchor, which WebKit may lack.
-      className={cn(reading?.background === "night" && "dark", "group/reader relative flex h-full min-w-0 flex-col scroll-pb-12 overflow-y-auto bg-background [overflow-anchor:none] text-foreground outline-none")}
-    >
-      {/* Its line shows that the article has the focus: a frame around everything would be loud. */}
-      <div ref={toolbar} className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center gap-1 border-b border-transparent bg-background px-3 py-2 group-focus-visible/reader:border-ring/60">
-        {onBack && (
-          <Button variant="ghost" size="sm" onClick={onBack}>
-            <ArrowLeftIcon aria-hidden className="rtl:rotate-180" />
-            {t("reader.back")}
-          </Button>
-        )}
-        <div className="ms-auto flex flex-wrap items-center justify-end gap-1">
-          {!view && actions}
-          {reading && <ReadingSettings reading={reading} onChange={(reader) => change({ reader })} failed={readingFailed} />}
-        </div>
-        {view && <VersionBar view={view} waits={!!result?.article?.history.waiting} titleId={viewId} onCompare={versions.compare} onStep={versions.step} onClose={versions.close} />}
-      </div>
-      {article && (
-        <>
-          {/* It stays below a version, with all that was opened and loaded in it. */}
-          <div hidden={view !== null} className="contents">
-            <Boundary
-              content={article}
-              fallback={<Failure code="storage" onRetry={retry} onOpenOriginal={article.url ? articleActions.openOriginal : undefined} />}
-            >
-              <Article article={article} titleId={titleId} reading={reading} actions={articleActions} />
-            </Boundary>
-          </div>
-          {view && (
-            <Boundary content={view.article} fallback={<p role="alert" className="m-auto p-8">{t("versions.failed")}</p>}>
-              {view.kind === "old" ? (
-                <Article key={view.article.version} article={view.article} titleId={versionId} reading={reading} actions={articleActions} />
-              ) : (
-                <Comparison view={view} reading={reading} actions={articleActions} />
-              )}
-            </Boundary>
+    <SurfaceContext value={colours}>
+      <section
+        ref={surface}
+        tabIndex={0}
+        aria-labelledby={article && (!view ? titleId : view.kind === "old" ? `${viewId} ${versionId}` : viewId)}
+        style={colours.style}
+        // The scroll padding keeps a focused link clear of its address, as the one above does of the toolbar.
+        // `keepPlace` replaces overflow-anchor, which WebKit may lack.
+        className={cn(colours.className, "group/reader relative flex h-full min-w-0 flex-col scroll-pb-12 overflow-y-auto bg-background [overflow-anchor:none] text-foreground outline-none")}
+      >
+        {/* Its line shows that the article has the focus: a frame around everything would be loud. */}
+        <div ref={toolbar} className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center gap-1 border-b border-transparent bg-background px-3 py-2 group-focus-visible/reader:border-ring/60">
+          {onBack && (
+            <Button variant="ghost" size="sm" onClick={onBack}>
+              <ArrowLeftIcon aria-hidden className="rtl:rotate-180" />
+              {t("reader.back")}
+            </Button>
           )}
-          <div className="pointer-events-none sticky bottom-0 z-10 h-0">
-            <div ref={corner} className="absolute start-2 bottom-2 flex max-w-[90%] flex-col items-start gap-1 text-xs *:rounded-md *:border *:bg-background *:px-2 *:py-1 *:shadow-sm">
-              {openFailed && <p role="alert" className="order-first">{t("reader.openFailed")}</p>}
-              {versionFailed && <p role="alert" className="order-first">{t("versions.failed")}</p>}
-            </div>
+          <div className="ms-auto flex flex-wrap items-center justify-end gap-1">
+            {!view && actions}
+            {reading && <ReadingSettings reading={reading} onChange={(reader) => change({ reader })} failed={readingFailed} />}
           </div>
-        </>
-      )}
-      {error && <Failure code={error} onRetry={retry} />}
-      {!article && !error && (
-        <p role="status" className="m-auto animate-in p-8 text-muted-foreground delay-300 fill-mode-both fade-in-0">
-          {t("reader.loading")}
-        </p>
-      )}
-    </section>
+          {view && <VersionBar view={view} waits={!!result?.article?.history.waiting} titleId={viewId} onCompare={versions.compare} onStep={versions.step} onClose={versions.close} />}
+        </div>
+        {article && (
+          <>
+            {/* It stays below a version, with all that was opened and loaded in it. */}
+            <div hidden={view !== null} className="contents">
+              <Boundary
+                content={article}
+                fallback={<Failure code="storage" onRetry={retry} onOpenOriginal={article.url ? articleActions.openOriginal : undefined} />}
+              >
+                <Article article={article} titleId={titleId} reading={reading} actions={articleActions} />
+              </Boundary>
+            </div>
+            {view && (
+              <Boundary content={view.article} fallback={<p role="alert" className="m-auto p-8">{t("versions.failed")}</p>}>
+                {view.kind === "old" ? (
+                  <Article key={view.article.version} article={view.article} titleId={versionId} reading={reading} actions={articleActions} />
+                ) : (
+                  <Comparison view={view} reading={reading} actions={articleActions} />
+                )}
+              </Boundary>
+            )}
+            <div className="pointer-events-none sticky bottom-0 z-10 h-0">
+              <div ref={corner} className="absolute start-2 bottom-2 flex max-w-[90%] flex-col items-start gap-1 text-xs *:rounded-md *:border *:bg-background *:px-2 *:py-1 *:shadow-sm">
+                {openFailed && <p role="alert" className="order-first">{t("reader.openFailed")}</p>}
+                {versionFailed && <p role="alert" className="order-first">{t("versions.failed")}</p>}
+              </div>
+            </div>
+          </>
+        )}
+        {error && <Failure code={error} onRetry={retry} />}
+        {!article && !error && (
+          <p role="status" className="m-auto animate-in p-8 text-muted-foreground delay-300 fill-mode-both fade-in-0">
+            {t("reader.loading")}
+          </p>
+        )}
+      </section>
+    </SurfaceContext>
   );
 }
 
