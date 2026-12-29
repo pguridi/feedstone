@@ -1616,6 +1616,26 @@ async fn a_broken_icon_does_not_keep_the_next_one_away() {
     }
 }
 
+/// The broken one counts for the host, and it must not be closed before one feed got to the good one.
+#[tokio::test]
+async fn many_feeds_of_one_site_get_past_its_broken_icon() {
+    let app = App::new().await;
+    let feeds: Vec<_> = (0..12)
+        .map(|n| {
+            let feed = url(&format!("http://news.example/feed{n}"));
+            let site = url("http://news.example/");
+            app.store.add_feed(&feed, "A", Some(&site)).unwrap()
+        })
+        .collect();
+    let links = "<link rel=icon href=/a.png sizes=64x64><link rel=icon href=/b.png sizes=32x32>";
+    app.web.put("news.example/", Reply::page(links));
+    app.web.put("news.example/a.png", Reply::status(500));
+    app.web.put("news.example/b.png", logo(1));
+    app.work().await;
+    let with_icon = feeds.iter().filter(|feed| app.icon(**feed).is_some());
+    assert_eq!(with_icon.count(), 12);
+}
+
 #[tokio::test]
 async fn a_home_page_that_breaks_closes_its_host_for_the_feed() {
     let app = App::new().await;
