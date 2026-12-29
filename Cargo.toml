@@ -11,6 +11,18 @@ publish = false
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
+# From the Cargo guide on build performance: a backtrace names the file and the line, and target/ stays
+# small. `--profile debugging` has all that a debugger needs of our own code.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.debugging]
+inherits = "dev"
+debug = true
+
 # Reading pictures takes ten times as long without this, in tests and in the local app.
 [profile.dev.package]
 fdeflate = { opt-level = 3 }
