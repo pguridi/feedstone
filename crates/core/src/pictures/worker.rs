@@ -86,6 +86,9 @@ struct Calls {
     /// Hosts that did not answer when they were asked last. They are asked after the others. With the last
     /// answer of anybody before that, if there was a network then.
     silent: HashMap<Host, Option<Timestamp>>,
+    /// Feeds for which a host failed, until they get a picture in a later run. They come after the others,
+    /// which may need the same host before it is closed for all.
+    failed: HashSet<Uuid>,
 }
 
 impl Calls {
@@ -454,7 +457,9 @@ impl<'a> Run<'a> {
         let is_icon = first.is_icon();
         {
             let calls = self.pictures.calls();
-            jobs.sort_by_key(|(host, _)| calls.was_silent(host));
+            jobs.sort_by_key(|(host, job)| {
+                (calls.was_silent(host), calls.failed.contains(&job.feed()))
+            });
         }
         let mut waiting = VecDeque::from(jobs);
         if !self.can_write {
@@ -506,6 +511,10 @@ impl<'a> Run<'a> {
                 ended = running.join_next() => {
                     // After a panic the job counts as tried, and the next run has it again.
                     if let Some(Ok((job, found))) = ended {
+                        // Nobody was asked, for example because the day of the feed is full.
+                        if matches!(found, Found::PutOff) {
+                            probes = PROBES.min(probes + 1);
+                        }
                         blocking(|| self.end(job, found, teller))?;
                     }
                 }
@@ -535,14 +544,23 @@ impl<'a> Run<'a> {
         hosts.collect::<HashSet<_>>().len() >= SILENT
     }
 
-    /// Moves a job to the front that may show that there is a network: the last one whose host and feed are not
-    /// known to be silent. From the other end, because the silent ones stood at the front.
+    /// Moves a job to the front that may show that there is a network: the last one that can be asked, and whose
+    /// host and feed are not known to be silent. From the other end, because the silent ones stood at the front.
+    /// Feeds that failed before stand there too, and are taken only when there is no other.
     fn bring_probe(&self, waiting: &mut VecDeque<(Option<Host>, Job)>) {
         let feeds: HashSet<_> = self.unreached.iter().map(|(job, _)| job.feed()).collect();
-        let calls = self.pictures.calls();
-        let last = waiting
-            .iter()
-            .rposition(|(host, job)| !calls.was_silent(host) && !feeds.contains(&job.feed()));
+        let (calls, asked) = (self.pictures.calls(), self.room.asked());
+        let can_ask = |host: &Host, job: &Job| {
+            !feeds.contains(&job.feed())
+                && !self.room.is_closed(&asked, host, job.feed(), job.is_icon())
+        };
+        // Of equal ones, `max_by_key` gives the last.
+        let last = (waiting.iter().enumerate())
+            .filter(|(_, (host, job))| {
+                !calls.was_silent(host) && host.as_ref().is_some_and(|host| can_ask(host, job))
+            })
+            .max_by_key(|(_, (_, job))| !calls.failed.contains(&job.feed()));
+        let last = last.map(|(at, _)| at);
         if let Some(job) = last.and_then(|last| waiting.remove(last)) {
             waiting.push_front(job);
         }
@@ -600,7 +618,10 @@ impl<'a> Run<'a> {
         match found {
             Found::Is(outcome) => {
                 self.save(&job, &outcome)?;
-                teller.is_news |= matches!(outcome, Outcome::Made { .. });
+                if matches!(outcome, Outcome::Made { .. }) {
+                    teller.is_news = true;
+                    self.pictures.calls().failed.remove(&job.feed());
+                }
             }
             Found::PutOff => {}
             Found::Unreached(unreached) => self.unreached.push((job, unreached)),
@@ -622,11 +643,18 @@ impl<'a> Run<'a> {
     fn settle(&mut self, is_end: bool) -> Result<(), StoreError> {
         let last_answer = self.pictures.tools.pace.last_answer();
         if is_end {
+            // Always in this order.
+            let mut calls = self.pictures.calls();
             let asked = self.room.asked();
             let has_answered =
                 |host: &Host| asked.hosts.get(host).is_some_and(|host| host.has_answered);
-            let mut calls = self.pictures.calls();
-            calls.silent.retain(|host, _| !has_answered(host));
+            let failed = asked.hosts.values().flat_map(|host| &host.failed_for);
+            calls.failed.extend(failed);
+            // A site may show its page while its icon leads home.
+            let is_open = |host: &Host| self.unreached.iter().any(|(_, one)| one.host == *host);
+            calls
+                .silent
+                .retain(|host, _| is_open(host) || !has_answered(host));
             if calls.silent.len() > MOST_SILENT {
                 calls.silent.clear();
             }
@@ -741,16 +769,19 @@ impl Room {
         self.stop();
     }
 
-    fn place(self: &Arc<Self>, host: &Host, feed: Uuid, is_icon: bool) -> Result<Place, Closed> {
-        let mut asked = self.asked();
-        let is_full = asked.full_feeds.contains(&feed)
-            || !is_icon && (asked.is_day_full || asked.full_hosts.contains(host));
-        if asked.is_over
-            || is_full
+    /// Whether a host cannot be asked for a feed in this run.
+    fn is_closed(&self, asked: &Asked, host: &Host, feed: Uuid, is_icon: bool) -> bool {
+        asked.is_over
+            || asked.full_feeds.contains(&feed)
+            || !is_icon && (asked.is_day_full || asked.full_hosts.contains(host))
             || self.paused.contains(host)
             || self.pace.is_host_paused(host, None)
             || (asked.hosts.get(host)).is_some_and(|host| host.is_closed_for(feed))
-        {
+    }
+
+    fn place(self: &Arc<Self>, host: &Host, feed: Uuid, is_icon: bool) -> Result<Place, Closed> {
+        let mut asked = self.asked();
+        if self.is_closed(&asked, host, feed, is_icon) {
             return Err(Closed::ForRun);
         }
         let state = asked.hosts.entry(host.clone()).or_default();
@@ -1008,6 +1039,7 @@ impl Asker {
         let answered = answered.and_then(|answer| answer.final_url.host_str());
         blocking(|| store.end_request(counted, answered, read.load(Ordering::Relaxed)))
             .map_err(|error| self.fail(error))?;
+        let leads_home = matches!(answer, Err(FetchError::BlockedAddress));
         let answer = match answer {
             Ok(answer) => {
                 pace.heard(url, &answer, began);
@@ -1031,7 +1063,10 @@ impl Asker {
             Err(_) => Err(Miss::Nothing),
         };
         let is_broken = matches!(answer, Err(Miss::Failed | Miss::Unreached(_)));
-        self.room.heard(&host, self.feed, is_broken);
+        // Only a redirect may lead home, and an icon has a few more candidates, maybe at the same host.
+        if !(leads_home && self.is_icon) {
+            self.room.heard(&host, self.feed, is_broken);
+        }
         drop(place);
         answer
     }
