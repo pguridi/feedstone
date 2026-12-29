@@ -1,7 +1,10 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { expect, test } from "vitest";
+import { afterEach, expect, test } from "vitest";
 import { hueOf, letterOf } from "./letter";
+import { retryMissing } from "./missing";
 import { SiteIcon } from "./SiteIcon";
+
+afterEach(retryMissing);
 
 const file = "a".repeat(64);
 const tile = () => document.querySelector<HTMLElement>("[data-icon]")!;

@@ -1,7 +1,9 @@
-import { createElement, memo, useRef, useState } from "react";
+import { createElement, memo, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { Interval, ListId } from "@/api";
+import { useApi } from "@/api/context";
+import { retryMissing } from "@/components/missing";
 import { Toaster } from "@/components/ui/sonner";
 import { CommandMenu } from "../commands/CommandMenu";
 import { DiscoverScreen } from "../discover/DiscoverScreen";
@@ -49,6 +51,14 @@ export const Main = memo(function Main({ layout, hasPictures = true, interval, c
   onClosedFolders?: (ids: string[]) => void;
 }) {
   const { t } = useTranslation();
+  const api = useApi();
+  useEffect(() => {
+    const stop = api.onPicturesChanged(retryMissing);
+    return () => {
+      stop();
+      retryMissing();
+    };
+  }, [api]);
   const [screen, setScreen] = useState<Screen | OpenList>("home");
   const [isMenuOpen, setMenuOpen] = useState(false);
   const view = viewOf(screen);

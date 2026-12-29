@@ -188,7 +188,7 @@ function Rows({ list, selection, commands, compact = false }: Parameters<typeof 
 
   return (
     <div ref={scroller} {...{ [LIST]: "" }} onKeyDown={onKeyDown} {...place} className="h-full overflow-auto px-2 [overflow-anchor:none]">
-      <div className="relative" style={{ height: virtual.getTotalSize() }}>
+      <div className="@container relative" style={{ height: virtual.getTotalSize() }}>
         {blocks.map(({ id, cards, first, last }) => {
           const top = virtual.measurementsCache[first]!.start;
           const position = (index: number, start: number) => ({

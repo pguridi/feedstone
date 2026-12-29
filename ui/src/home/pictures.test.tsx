@@ -83,6 +83,24 @@ describe.each(["one_list", "three_panes"])("in %s", (layout) => {
     expect(shape(row!)).toEqual(before);
   });
 
+  test("a missing file is asked for once, however often its row is drawn, and again after news of pictures", async () => {
+    const rest = Array.from({ length: 200 }, (_, i) => card(`${i}`, { thumbnail: file("b"), icon: file("a") }));
+    const { arrive } = changing({ rest }, layout);
+    await screen.findAllByRole("listitem");
+    const pictures = () => rows().flatMap((row) => [...row.querySelectorAll("img")]);
+    act(() => pictures().forEach((one) => fireEvent.error(one)));
+    expect(pictures()).toEqual([]);
+    for (const top of [5000, 0]) {
+      await scrollTo(top);
+      expect(pictures()).toEqual([]);
+      expect(rows().filter((row) => icon(row)?.hasAttribute("data-letter"))).toHaveLength(rows().length);
+    }
+    // It may be there now, with the same name.
+    await arrive([]);
+    expect(thumbnails()).toHaveLength(rows().length);
+    expect(pictures()).toHaveLength(2 * rows().length);
+  });
+
   test("the keys work as before", async () => {
     const { api, user } = showMain({}, layout);
     const cards = await ready(api);
@@ -121,9 +139,9 @@ test("the picture of an article that was read is paler", async () => {
 test("a name from right to left has its icon at its start", async () => {
   changing({ rest: [card("a", { site: "دفتر البرمجة" })] }, "one_list");
   const [row] = await screen.findAllByRole("listitem");
-  const line = icon(row!)!.parentElement!;
+  const line = icon(row!)!.closest("[dir]")!;
   expect(line).toHaveAttribute("dir", "auto");
-  expect(line.firstElementChild).toBe(icon(row!));
+  expect(line.querySelector("*:not(:has(*))")).toBe(icon(row!));
   // It is no text, so it cannot turn the line around.
   expect(icon(row!)).toHaveAttribute("data-letter", "د");
   expect(line).toHaveTextContent(/^دفتر/);
@@ -183,6 +201,24 @@ describe("news of pictures", () => {
     await act(async () => answers[0]!.resolve(home({ rest: [two] })));
     expect(rows()).toHaveLength(2);
     expect(thumbnails()).toHaveLength(2);
+  });
+
+  test("stays in the list when a page arrives that was asked for before", async () => {
+    const page = later<Home>();
+    const { id, site } = one;
+    // Only the first question gets its answer. The one after the page would hide a loss.
+    const pictures = vi.fn<Api["pictures"]>(() => new Promise(() => {}))
+      .mockResolvedValueOnce([{ id, site, icon: file("a"), thumbnail: file("b") }]);
+    const { arrive } = changing({ rest: [] }, "one_list", {
+      home: async (cursor) => (cursor ? page.promise : home({ rest: [one], next: "2" })), pictures,
+    });
+    await screen.findAllByRole("listitem");
+    await arrive([]);
+    expect(thumbnails()).toHaveLength(1);
+    await act(async () => page.resolve(home({ rest: [two] })));
+    expect(rows()).toHaveLength(2);
+    expect(pictures).toHaveBeenCalledTimes(2);
+    expect(thumbnails()).toHaveLength(1);
   });
 
   test("shows the newest answer when they come in another order", async () => {

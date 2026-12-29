@@ -16,6 +16,9 @@ const minHeight = { wide: 64, compact: 76 };
  */
 export const rowHeight = (isPick: boolean, isCompact: boolean) => (!isCompact ? minHeight.wide : isPick ? 94 : minHeight.compact);
 
+/** What stands beside the site. It leaves it most of the line, or with large text in a small window all of it. */
+const aside = "ms-[3px] max-w-[40%] shrink-0 truncate @max-[18rem]:sr-only";
+
 /**
  * One article in a list. With `hasPictures`, each row keeps the room for one, so that a picture that
  * arrives later changes neither the lines of the title nor anything below it.
@@ -31,7 +34,7 @@ export const ArticleRow = memo(function ArticleRow({ card, isPick, isCompact, ha
 }) {
   const { t, i18n } = useTranslation();
   const time = <bdi className="text-xs whitespace-nowrap text-muted-foreground">{timeAgo(card.date, now, i18n.language)}</bdi>;
-  const reason = card.reason && <span className={cn("shrink-0 text-primary", !isCompact && "ms-[3px]")}>{t(`home.reasons.${card.reason.code}`)}</span>;
+  const reason = card.reason && <span className={cn("text-primary", !isCompact && aside)}>{t(`home.reasons.${card.reason.code}`)}</span>;
   return (
     <button
       type="button"
@@ -45,8 +48,11 @@ export const ArticleRow = memo(function ArticleRow({ card, isPick, isCompact, ha
         // The colour of the selection already shows most of the focus.
         "focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-primary",
         isCompact ? "items-start" : "items-center",
+        // As high as a picture also without one: with large text the lines beside it can be lower.
+        hasPictures && "grid-rows-[minmax(48px,auto)]",
         isCompact
-          ? hasPictures && "grid-cols-[minmax(0,1fr)_72px]"
+          // Where hardly a word would fit beside the pictures, they go.
+          ? hasPictures && "grid-cols-[minmax(0,1fr)_72px] @max-[11rem]:grid-cols-[minmax(0,1fr)]"
           : hasPictures ? "grid-cols-[minmax(0,1fr)_72px_minmax(4.25rem,auto)]" : "grid-cols-[minmax(0,1fr)_minmax(4.25rem,auto)]",
         isSelected ? "bg-accent" : "hover:bg-foreground/4",
       )}
@@ -64,19 +70,28 @@ export const ArticleRow = memo(function ArticleRow({ card, isPick, isCompact, ha
         >
           {articleName(card.title, t)}
         </span>
-        {/* The site decides the direction, so that it stays below a title in the same script. */}
-        <span dir="auto" className="mt-[3px] flex items-center gap-[7px] text-xs text-muted-foreground">
-          <SiteIcon file={card.icon} name={card.site} size={16} />
-          <span className="truncate">{card.site}</span>
-          {!isCompact && (reason ?? (card.tags[0] && <span className="ms-[3px] max-w-[40%] shrink-0 truncate">{card.tags[0]}</span>))}
-          {card.read && <span className="sr-only">{t("home.read")}</span>}
-          {card.saved && (
-            <>
-              <BookmarkIcon aria-hidden className="size-3 shrink-0 fill-primary text-primary" />
-              <span className="sr-only">{t("home.saved")}</span>
-            </>
-          )}
-          {isCompact && <span className="ms-auto shrink-0">{time}</span>}
+        {/*
+          The site decides the direction, so that it stays below a title in the same script. In a narrow list the
+          time goes when it would leave the site less than 8rem: it wraps to a second line, which is cut off.
+          The room of one pixel around is for the edge of the icon.
+        */}
+        <span
+          dir="auto"
+          className={cn("mt-[3px] flex text-xs text-muted-foreground", isCompact && "-m-px mt-[2px] h-[calc(1rem+2px)] flex-wrap gap-x-[7px] overflow-hidden p-px")}
+        >
+          <span className={cn("flex min-w-0 items-center gap-[7px]", isCompact ? "flex-[1_1_8rem]" : "flex-1")}>
+            <SiteIcon file={card.icon} name={card.site} size={16} />
+            <span className="truncate">{card.site}</span>
+            {!isCompact && (reason ?? (card.tags[0] && <span className={aside}>{card.tags[0]}</span>))}
+            {card.read && <span className="sr-only">{t("home.read")}</span>}
+            {card.saved && (
+              <>
+                <BookmarkIcon aria-hidden className="size-3 shrink-0 fill-primary text-primary" />
+                <span className="sr-only">{t("home.saved")}</span>
+              </>
+            )}
+          </span>
+          {isCompact && <span className="shrink-0">{time}</span>}
         </span>
         {isCompact && reason && <span className="mt-[3px] block truncate text-xs">{reason}</span>}
       </span>
@@ -90,6 +105,7 @@ export const ArticleRow = memo(function ArticleRow({ card, isPick, isCompact, ha
           height={48}
           className={cn(
             "h-[48px] w-[72px] rounded-md bg-foreground/9 object-cover outline-1 -outline-offset-1 outline-foreground/12",
+            isCompact && "@max-[11rem]:hidden",
             card.read && "opacity-72",
           )}
         />
