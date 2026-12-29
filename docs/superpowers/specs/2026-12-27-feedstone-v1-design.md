@@ -253,7 +253,7 @@ v1 has no "people like you" matching, because that needs other people's data.
 
 ## 10. AI
 
-**Providers:** Anthropic, OpenAI, OpenRouter, and any OpenAI-compatible URL, which covers Ollama and LM Studio. The user picks a model per job: labelling, summaries, digest.
+**Providers:** Anthropic, OpenAI, OpenRouter, and any OpenAI-compatible URL, which covers Ollama and LM Studio. OpenAI also with a ChatGPT plan instead of a key. How they are connected, asked and limited is in the [design of the AI framework](2026-12-29-ai-framework-design.md). The user picks a model per job: labelling, summaries, digest.
 
 | Job | When it runs |
 |---|---|

@@ -309,7 +309,7 @@ async fn every_request_begins_with_the_whole_address() {
         .await;
         let fetcher = fetcher(&format!("{}{at}", server.uri()));
         let strange = "https://a.example/../%2e%2e/?a=b&c=d+e#f@evil.example";
-        let request = add_feed(&url(strange), Some("../../x?a=b&c=d#e\\ñ"));
+        let request = add_feed(&url(strange), Some("../../x?a=b&c=d#e\\ñ")).unwrap();
         assert_eq!(fetcher.ask(&request).await.as_deref(), Ok("OK"), "{at}");
         let received = received(&server).await;
         let sent = form(received.last().unwrap());

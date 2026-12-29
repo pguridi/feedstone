@@ -1,7 +1,7 @@
 //! What is sent to FreshRSS and Miniflux, and what is read of their answers. It touches no network.
 //!
 //! Every answer is outside content. Only IDs, marks, addresses and names come out of here, and of an
-//! article only hashes. How the two servers differ is in `docs/research/google-reader-servers.md`.
+//! article only its marks, its date and hashes. How the two servers differ is in `docs/research/google-reader-servers.md`.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -12,7 +12,7 @@ use serde::de::{Deserializer, IgnoredAny, SeqAccess, Visitor};
 use serde_json::value::RawValue;
 use url::{Url, form_urlencoded};
 
-use crate::extract::metadata::{plain, without_login, without_tracking};
+use crate::extract::metadata::{decode, plain, start_of, without_login, without_tracking};
 use crate::hash::fnv1a;
 use crate::opml::{clean_name, shown_name, web_address};
 
@@ -38,8 +38,15 @@ const MAX_LINKS: usize = 10;
 /// The longest ID of a feed or a page, and the longest login or token, in bytes.
 const MAX_ID: usize = 64;
 const MAX_SECRET: usize = 1_000;
-/// How much of a title is compared, in characters.
-const MAX_TITLE: usize = 500;
+/// How much of a title is read, in bytes, and how much of what is left is compared, in characters. Our own
+/// titles are cut at 500 characters.
+const MAX_TITLE_READ: usize = 2_000;
+const MAX_TITLE: usize = 200;
+/// How far the dates of one article may be apart here and there, in seconds. Without an offset in the feed,
+/// each reader chooses its own.
+const MAX_APART: u64 = 12 * 60 * 60;
+/// How many of our articles may share a link and a title. With more, none of them is meant.
+const MAX_TWINS: usize = 100;
 
 /// What stands before an ID in its long form.
 const LONG_ID: &str = "tag:google.com,2005:reader/item/";
@@ -154,18 +161,26 @@ impl Request {
     }
 
     /// The form of a `POST`, or `None` for a `GET`. The token is given here and not kept, so that the
-    /// same request can be sent again with a new one.
-    pub fn body(&self, token: Option<&Token>) -> Option<String> {
-        let mut body = encoded(self.form.as_ref()?);
-        if self.needs == Needs::LoginAndToken
-            && let Some(Token(token)) = token
-        {
+    /// same request can be sent again with a new one. It must be there when the request [`Needs`] it:
+    /// FreshRSS would also take a change without one.
+    pub fn body(&self, token: Option<&Token>) -> Result<Option<String>, NoToken> {
+        let Some(form) = &self.form else {
+            return Ok(None);
+        };
+        let mut body = encoded(form);
+        if self.needs == Needs::LoginAndToken {
+            let Token(token) = token.ok_or(NoToken)?;
             body.push('&');
             body += &encoded(&[("T", token.clone())]);
         }
-        Some(body)
+        Ok(Some(body))
     }
 }
+
+/// A request that needs a token was to be sent without one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("a request without its token")]
+pub struct NoToken;
 
 fn encoded(pairs: &[(&'static str, String)]) -> String {
     let mut form = form_urlencoded::Serializer::new(String::new());
@@ -199,12 +214,17 @@ pub fn feeds() -> Request {
     Request::get(path, vec![as_json()], MAX_LIST_ANSWER)
 }
 
-/// Adds a feed. Whether it is there then, only the list of feeds tells.
-pub fn add_feed(feed: &Url, folder: Option<&str>) -> Request {
+/// Adds a feed. Whether it is there then, only the list of feeds tells. `None` for an address with a
+/// login, which must not leave this computer.
+pub fn add_feed(feed: &Url, folder: Option<&str>) -> Option<Request> {
+    if without_login(feed.clone()) != *feed {
+        return None;
+    }
     let mut form = vec![("ac", "subscribe".into()), ("s", format!("feed/{feed}"))];
     let folder = folder.map(clean_name).filter(|name| !name.is_empty());
     form.extend(folder.map(|name| ("a", format!("user/-/label/{name}"))));
-    Request::post("/reader/api/0/subscription/edit", form, MAX_SMALL_ANSWER)
+    let path = "/reader/api/0/subscription/edit";
+    Some(Request::post(path, form, MAX_SMALL_ANSWER))
 }
 
 /// Asks for some articles with their marks, and reads the answer.
@@ -346,6 +366,8 @@ pub struct IdList {
     pages: usize,
     /// What the server calls the next page.
     next: Option<String>,
+    /// Whether the server named more than what is here.
+    is_cut: bool,
 }
 
 #[derive(Deserialize)]
@@ -369,7 +391,13 @@ impl IdList {
             seen: HashSet::new(),
             pages: 0,
             next: None,
+            is_cut: false,
         }
+    }
+
+    /// Whether an article that is not here is not in the list of the server.
+    fn is_whole(&self) -> bool {
+        self.pages > 0 && self.next.is_none() && !self.is_cut
     }
 
     pub fn ids(&self) -> &[ItemId] {
@@ -415,18 +443,75 @@ impl IdList {
         if next.as_ref().is_some_and(is_odd) {
             return Err(BadAnswer);
         }
-        let ids = page.refs.values.into_iter().filter_map(|item| {
-            let item: WithId = object(item.get())?;
-            ItemId::parse(&text(item.id)?)
-        });
-        // Pages overlap in Miniflux when something changed in between, because it counts from the start.
-        let (room, before) = (self.room(), self.ids.len());
-        self.ids
-            .extend(ids.filter(|id| self.seen.insert(*id)).take(room));
+        let before = self.ids.len();
+        self.is_cut |= page.refs.is_cut;
+        for item in page.refs.values {
+            let id = object::<WithId>(item.get()).and_then(|item| ItemId::parse(&text(item.id)?));
+            match id {
+                Some(id) if !self.seen.insert(id) => {}
+                Some(id) if self.room() > 0 => self.ids.push(id),
+                _ => self.is_cut = true,
+            }
+        }
         self.pages += 1;
-        // A page without anything new would go on for ever.
-        self.next = next.filter(|_| self.ids.len() > before);
+        // Pages overlap in Miniflux when something changed in between, because it counts from the start.
+        // One without anything new would go on for ever.
+        let is_stuck = next.is_some() && self.ids.len() == before;
+        self.is_cut |= is_stuck;
+        self.next = next.filter(|_| !is_stuck);
         Ok(())
+    }
+}
+
+/// The lists of one sync. They say which articles to ask for, and which marks are true: FreshRSS puts the
+/// categories of an entry beside its own marks, so a feed can write there that its articles are read or
+/// saved. The lists come from what the server itself noted.
+pub struct Lists {
+    /// In the order in which they are asked for. The unread come last, so that each article that one of
+    /// the lists names was already there when the server was asked for them. If one came later, and its
+    /// feed wrote "read" on it, it would count as read.
+    lists: [IdList; 3],
+}
+
+impl Default for Lists {
+    fn default() -> Lists {
+        Lists {
+            lists: [List::Newest, List::Saved, List::Unread].map(IdList::new),
+        }
+    }
+}
+
+impl Lists {
+    /// Asks for the next page of the next list. `None` when all is there.
+    pub fn request(&self) -> Option<Request> {
+        self.lists.iter().find_map(IdList::request)
+    }
+
+    /// Takes the answer to [`Lists::request`]. It is an error when nothing was asked.
+    pub fn add(&mut self, body: &str) -> Result<(), BadAnswer> {
+        let mut lists = self.lists.iter_mut();
+        let open = lists.find(|list| list.request().is_some());
+        open.ok_or(BadAnswer)?.add(body)
+    }
+
+    pub fn ids(&self, list: List) -> &[ItemId] {
+        let found = self.lists.iter().find(|ids| ids.list == list);
+        found.map_or(&[], IdList::ids)
+    }
+
+    /// Whether an article that seems to have a mark has it. `None` when the lists do not tell. One
+    /// that was set after they were loaded is not there yet. Only for articles that these lists name, or
+    /// that were known before.
+    fn confirm(&self, id: ItemId, mark: Mark) -> Option<bool> {
+        let [_, saved, unread] = &self.lists;
+        let (list, is_set_there) = match mark {
+            Mark::Read => (unread, false),
+            Mark::Saved => (saved, true),
+        };
+        match list.seen.contains(&id) {
+            true => Some(is_set_there),
+            false => list.is_whole().then_some(!is_set_there),
+        }
     }
 }
 
@@ -444,7 +529,7 @@ fn note<K: Eq + Hash, V: PartialEq>(known: &mut HashMap<K, Option<V>>, key: K, v
 }
 
 /// A feed there.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ServerFeed {
     pub id: FeedId,
     pub url: Url,
@@ -452,6 +537,16 @@ pub struct ServerFeed {
     pub name: Option<String>,
     /// The name of its first folder, as plain text.
     pub folder: Option<String>,
+}
+
+/// Its address can hold a secret.
+impl fmt::Debug for ServerFeed {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("ServerFeed")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The list of feeds.
@@ -556,71 +651,164 @@ fn with_plain_signs(text: &str) -> String {
     text.chars().map(plain).collect()
 }
 
-/// What is kept of an article's link and title, to find it again. Only hashes, and only for the sync.
-/// They are stored, so another form of links or titles needs new ones for all that is known.
+/// What is kept of an article to find it on the other side. It is stored, so another form of links or titles
+/// needs new ones for all that is known.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Print {
-    /// `None` for an article without a link. It is never found.
+    /// A hash. `None` for an article without a link. It is never found.
     pub link: Option<u64>,
-    pub title: u64,
+    /// A hash. `None` without a title. Both servers then make one up from the text.
+    pub title: Option<u64>,
+    /// When it was published, in seconds since 1970.
+    pub date: Option<i64>,
 }
 
 impl Print {
-    pub fn new(link: Option<&Url>, title: &str) -> Print {
-        let title = plain(title, MAX_TITLE).unwrap_or_default();
+    pub fn new(link: Option<&Url>, title: Option<&str>, date: Option<i64>) -> Print {
+        let title = title.and_then(comparable_title);
         Print {
-            link: link.map(|link| fnv1a(comparable(link).as_str().as_bytes())),
-            title: fnv1a(with_plain_signs(&title).as_bytes()),
+            link: link.map(|link| fnv1a(comparable_link(link).as_str().as_bytes())),
+            title: title.map(|title| fnv1a(title.as_bytes())),
+            date,
         }
     }
 }
 
+/// The form of a title that is the same here and on both servers. Some leave tags in it, or signs such as
+/// `&#8217;`, where others read them.
+fn comparable_title(title: &str) -> Option<String> {
+    let title = with_plain_signs(start_of(title, MAX_TITLE_READ));
+    plain(&without_tags(&decode(&title)), MAX_TITLE)
+}
+
+/// A `<` that begins no tag stays, as in `1 < 2`.
+fn without_tags(text: &str) -> String {
+    let mut kept = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('<') {
+        kept += before;
+        let Some((_, behind)) = after.split_once('>') else {
+            // No other can end either.
+            return kept + "<" + after;
+        };
+        if after.starts_with(|c: char| c == '/' || c.is_ascii_alphabetic()) {
+            rest = behind;
+        } else {
+            kept.push('<');
+            rest = after;
+        }
+    }
+    kept + rest
+}
+
 /// The form of a link that is the same here and on both servers. Miniflux takes out tracking, and
 /// then decodes the parameters and sorts them by name. FreshRSS writes `%7E` as `~`.
-fn comparable(link: &Url) -> Url {
+fn comparable_link(link: &Url) -> Url {
     let mut link = without_login(without_tracking(link));
     let path = link.path().replace("%7E", "~").replace("%7e", "~");
     link.set_path(&path);
     let parts = link.query().unwrap_or_default().split('&');
     let mut parameters: Vec<_> = parts
-        .filter_map(|part| {
-            let (name, value) = form_urlencoded::parse(part.as_bytes()).next()?;
-            // Bytes that are no text would all become the same sign, so they stay as written.
-            let is_text = ![&name, &value].iter().any(|text| text.contains('\u{fffd}'));
-            Some(match is_text {
-                true => (name.into_owned(), value.into_owned()),
-                false => (part.to_string(), String::new()),
-            })
-        })
+        .filter(|part| !part.is_empty())
+        .map(|part| part.split_once('=').unwrap_or((part, "")))
+        .map(|(name, value)| (decoded(name), decoded(value)))
         .filter(|(name, _)| !is_more_tracking(name))
         .collect();
     // Those with the same name keep their order.
     parameters.sort_by(|(a, _), (b, _)| a.cmp(b));
-    link.set_query(None);
-    if !parameters.is_empty() {
-        link.query_pairs_mut().extend_pairs(parameters);
-    }
+    let query: Vec<String> = parameters
+        .iter()
+        .map(|(name, value)| {
+            let [name, value] = [name, value].map(|bytes| form_urlencoded::byte_serialize(bytes));
+            name.chain(["="]).chain(value).collect()
+        })
+        .collect();
+    link.set_query((!query.is_empty()).then(|| query.join("&")).as_deref());
     link
 }
 
-/// What Miniflux takes out and `without_tracking` leaves.
-fn is_more_tracking(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    name.starts_with("mtm_") || ["srsltid", "vero_id"].contains(&name.as_str())
+/// A name or value of a query as bytes, because it may be no text.
+fn decoded(text: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((first, after)) = rest.split_first() {
+        let digit = |at: usize| char::from(*after.get(at)?).to_digit(16);
+        let escaped = (*first == b'%')
+            .then(|| Some(digit(0)? * 16 + digit(1)?))
+            .flatten();
+        let escaped = escaped.and_then(|byte| u8::try_from(byte).ok());
+        bytes.push(match (first, escaped) {
+            (_, Some(byte)) => byte,
+            (b'+', _) => b' ',
+            _ => *first,
+        });
+        rest = escaped.map_or(after, |_| &after[2..]);
+    }
+    bytes
 }
 
-/// Which of our articles of the same feed is meant: the one with this link, or if several have it the
-/// one that also has this title. In doubt, none. It looks at all of ours, so make their prints once for
-/// each feed.
-pub fn find_item<T>(wanted: Print, ours: impl IntoIterator<Item = (T, Print)>) -> Option<T> {
-    wanted.link?;
-    let same_link = ours.into_iter().filter(|(_, own)| own.link == wanted.link);
-    let mut same_link: Vec<_> = same_link.collect();
-    if same_link.len() > 1 {
-        same_link.retain(|(_, own)| own.title == wanted.title);
+/// What Miniflux takes out and `without_tracking` leaves.
+fn is_more_tracking(name: &[u8]) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.starts_with(b"mtm_") || [&b"srsltid"[..], b"vero_id"].contains(&&name[..])
+}
+
+/// Which article there is which of ours. Both lists hold all that is known of one feed, because one that is
+/// missing cannot be told from the others. Those that are gone there are left out: they may have come back
+/// with another ID.
+///
+/// The link and the title must be the same, and the dates close when ours has one. Without a title of ours,
+/// the date must be the same to the second. When that is so for several, on either side, none is meant.
+pub fn pairs<T: Copy>(theirs: &[(ItemId, Print)], ours: &[(T, Print)]) -> Vec<(ItemId, T)> {
+    let mut groups: HashMap<_, Vec<usize>> = HashMap::new();
+    for (at, (_, own)) in ours.iter().enumerate() {
+        if let Some(link) = own.link {
+            groups.entry((link, own.title)).or_default().push(at);
+        }
     }
-    let found = same_link.pop();
-    found.filter(|_| same_link.is_empty()).map(|(item, _)| item)
+    let mut found = vec![];
+    let mut times_found = vec![0_u32; ours.len()];
+    let mut crowded = HashSet::new();
+    for (id, their) in theirs {
+        let Some(link) = their.link else {
+            continue;
+        };
+        let titled = their
+            .title
+            .and_then(|title| groups.get(&(link, Some(title))));
+        let near = titled.into_iter().chain(groups.get(&(link, None)));
+        let near: Vec<_> = near.flatten().copied().take(MAX_TWINS + 1).collect();
+        // A feed can give one link and one title to all its articles.
+        if near.len() > MAX_TWINS {
+            crowded.extend([(their.link, their.title), (their.link, None)]);
+            continue;
+        }
+        let same = near.into_iter();
+        let same: Vec<_> = same
+            .filter(|at| have_same_date(their, &ours[*at].1))
+            .collect();
+        for at in &same {
+            times_found[*at] += 1;
+        }
+        if let [at] = same[..] {
+            found.push((*id, at));
+        }
+    }
+    found.retain(|(_, at)| {
+        let own = &ours[*at].1;
+        // One that was skipped may mean any that fits it.
+        times_found[*at] == 1 && !crowded.contains(&(own.link, own.title))
+    });
+    found.into_iter().map(|(id, at)| (id, ours[at].0)).collect()
+}
+
+fn have_same_date(their: &Print, own: &Print) -> bool {
+    match (own.title, own.date, their.date) {
+        (Some(_), None, _) => true,
+        (Some(_), Some(own), Some(their)) => own.abs_diff(their) <= MAX_APART,
+        (None, Some(own), Some(their)) => own == their,
+        (_, _, None) | (None, None, _) => false,
+    }
 }
 
 /// What the server says about an article.
@@ -628,8 +816,10 @@ pub fn find_item<T>(wanted: Print, ours: impl IntoIterator<Item = (T, Print)>) -
 pub struct ServerItem {
     pub feed: FeedId,
     pub print: Print,
-    pub is_read: bool,
-    pub is_saved: bool,
+    /// `None` when it is not told for certain. Nothing may follow from that.
+    pub is_read: Option<bool>,
+    /// As `is_read`.
+    pub is_saved: Option<bool>,
 }
 
 /// What the server says about the articles that were asked for. One that is in neither list is in
@@ -657,6 +847,8 @@ struct WrittenItem<'a> {
     #[serde(borrow)]
     title: Option<&'a RawValue>,
     #[serde(borrow)]
+    published: Option<&'a RawValue>,
+    #[serde(borrow)]
     canonical: Option<&'a RawValue>,
     #[serde(borrow)]
     alternate: Option<&'a RawValue>,
@@ -680,8 +872,8 @@ struct Link<'a> {
 
 impl ItemsRequest<'_> {
     /// Reads the articles that were asked for, by their IDs: the servers keep no order, and leave out
-    /// those that they do not have.
-    pub fn read(&self, body: &str) -> Result<Items, BadAnswer> {
+    /// those that they do not have. The lists must be of the same sync, and tell which marks are true.
+    pub fn read(&self, body: &str, lists: &Lists) -> Result<Items, BadAnswer> {
         let answer: ItemsAnswer = object(body).ok_or(BadAnswer)?;
         let asked_for: HashSet<_> = self.ids.iter().collect();
         let mut is_whole = !answer.items.is_cut && answer.continuation.is_none();
@@ -694,7 +886,7 @@ impl ItemsRequest<'_> {
                 continue;
             };
             if asked_for.contains(&id) {
-                note(&mut known, id, server_item(&item));
+                note(&mut known, id, server_item(id, &item, lists));
             }
         }
         let gone = self
@@ -710,44 +902,48 @@ impl ItemsRequest<'_> {
     }
 }
 
-/// `None` when its feed or one of its marks is not certain: a mark that is missing means "unread" or
-/// "no star".
-fn server_item(item: &WrittenItem) -> Option<ServerItem> {
+/// `None` when its feed or its marks are not told: a mark that is missing means "unread" or "no star".
+fn server_item(id: ItemId, item: &WrittenItem, lists: &Lists) -> Option<ServerItem> {
     let origin: Origin = object(item.origin?.get())?;
     let feed = FeedId::parse(&text(origin.feed)?)?;
     let categories: Limited<MAX_CATEGORIES> = value(item.categories)?;
     if categories.is_cut {
         return None;
     }
-    let (mut is_read, mut is_saved) = (false, false);
-    for category in categories.values {
-        match mark_of(&text(Some(category))?) {
-            Some(Mark::Read) => is_read = true,
-            Some(Mark::Saved) => is_saved = true,
-            None => {}
-        }
+    let categories: Option<Vec<_>> = categories
+        .values
+        .into_iter()
+        .map(|c| text(Some(c)))
+        .collect();
+    let categories = categories?;
+    let has = |state: &str| categories.iter().any(|category| is_state(category, state));
+    // Every article has this one, so without it the server did not tell the marks.
+    if !has(ALL) {
+        return None;
     }
+    let mark = |state, mark| match has(state) {
+        true => lists.confirm(id, mark),
+        false => Some(false),
+    };
     let link = first_link(item.canonical).or_else(|| first_link(item.alternate));
-    let title = text(item.title).unwrap_or_default();
+    let title: Option<String> = text(item.title);
+    let print = Print::new(link.as_ref(), title.as_deref(), value(item.published));
     Some(ServerItem {
         feed,
-        print: Print::new(link.as_ref(), &title),
-        is_read,
-        is_saved,
+        print,
+        is_read: mark(READ, Mark::Read),
+        is_saved: mark(STARRED, Mark::Saved),
     })
 }
 
-/// The mark in `user/<any>/state/com.google/...`. The name of a folder can hold the same words.
-fn mark_of(category: &str) -> Option<Mark> {
-    let (user, rest) = category.strip_prefix("user/")?.split_once('/')?;
-    if user.is_empty() {
-        return None;
-    }
-    match rest {
-        "state/com.google/read" => Some(Mark::Read),
-        "state/com.google/starred" => Some(Mark::Saved),
-        _ => None,
-    }
+/// Whether this is a state such as [`READ`], with whatever stands there for the user. The name of a folder
+/// can hold the same words.
+fn is_state(category: &str, state: &str) -> bool {
+    let named = category
+        .strip_prefix("user/")
+        .and_then(|rest| rest.split_once('/'));
+    named
+        .is_some_and(|(user, rest)| !user.is_empty() && state.strip_prefix("user/-/") == Some(rest))
 }
 
 fn first_link(links: Option<&RawValue>) -> Option<Url> {

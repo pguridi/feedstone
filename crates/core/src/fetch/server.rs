@@ -18,7 +18,9 @@ use super::client::{
     Only, SystemNames, TIMEOUT, client, fetch_error, is_redirect, read, read_body, redirect_target,
 };
 use super::{FetchError, Request, decode, is_public, is_web};
-use crate::sync::protocol::{self, BadAnswer, Needs, Token, authorization, read_login, read_token};
+use crate::sync::protocol::{
+    self, BadAnswer, Needs, NoToken, Token, authorization, read_login, read_token,
+};
 
 /// The most bytes of all answers in 24 hours, after unpacking. After a start of the app it begins anew.
 /// What unpacks to nothing is not counted, because the client does not tell: only the time ends it.
@@ -65,6 +67,9 @@ pub enum ServerError {
     /// The answer to the login has no token.
     #[error("not an answer of a sync server")]
     Unreadable,
+    /// A change without its token is not sent.
+    #[error(transparent)]
+    NoToken(#[from] NoToken),
     /// The answers of the last 24 hours were too large.
     #[error("the limit of the day is reached")]
     DayLimit,
@@ -244,7 +249,7 @@ impl ServerFetcher {
     ) -> Result<RequestBuilder, ServerError> {
         let mut url = self.below(request.path)?;
         url.set_query(request.query().as_deref());
-        let mut built = match request.body(tokens.token.as_ref()) {
+        let mut built = match request.body(tokens.token.as_ref())? {
             Some(form) => self
                 .client
                 .post(url)
@@ -607,6 +612,24 @@ mod tests {
         let printed = format!("{request:?}");
         assert!(printed.contains("authorization"), "{printed}");
         assert!(!printed.contains("tok3n"), "{printed}");
+    }
+
+    /// FreshRSS would take it.
+    #[tokio::test]
+    async fn a_change_without_a_token_is_not_sent() {
+        let server = a_reader().await;
+        let fetcher = ServerFetcher::new(server.uri().parse().unwrap(), true, account()).unwrap();
+        let tokens = Tokens {
+            header: Some("GoogleLogin auth=alice/tok3n".to_owned()),
+            token: None,
+        };
+        let (_, edit) = set_mark(&[ItemId(1)], Mark::Read, true).next().unwrap();
+        let mut state = fetcher.state.lock().await;
+        let answer = fetcher.send(&edit, &tokens, &mut state).await;
+        assert_eq!(answer, Err(ServerError::NoToken(NoToken)));
+        let printed = format!("{answer:?} {}", answer.clone().unwrap_err());
+        assert!(!printed.contains("tok3n"), "{printed}");
+        assert!(server.received_requests().await.unwrap().is_empty());
     }
 
     /// Those of the system would stand in the same list as those of the variables. No test can set them.

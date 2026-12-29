@@ -1,10 +1,16 @@
 //! What is sent to FreshRSS and Miniflux, and what is read of their answers: recorded ones, see
 //! `docs/research/google-reader-servers.md`, and hostile ones.
 
+use std::time::Duration;
+
+use feedstone_core::fetch::Response;
+use feedstone_core::sources::{FeedSource, Source};
 use feedstone_core::sync::protocol::*;
 use serde_json::{Value, json};
 
 use crate::common::url;
+use crate::timing::within;
+use url::Url;
 
 const LONG: &str = "tag:google.com,2005:reader/item/";
 
@@ -18,6 +24,10 @@ struct Recorded {
     items: &'static str,
     items_gone: &'static str,
     items_odd: &'static str,
+    items_forged: &'static str,
+    items_titles: &'static str,
+    ids_forged_unread: &'static str,
+    ids_forged_starred: &'static str,
     subscriptions: &'static str,
     unknown_call: &'static str,
     /// What the server says instead of what was asked.
@@ -35,6 +45,10 @@ macro_rules! recorded {
             items: include_str!(concat!($folder, "/items.json")),
             items_gone: include_str!(concat!($folder, "/items-gone.json")),
             items_odd: include_str!(concat!($folder, "/items-odd.json")),
+            items_forged: include_str!(concat!($folder, "/items-forged.json")),
+            items_titles: include_str!(concat!($folder, "/items-titles.json")),
+            ids_forged_unread: include_str!(concat!($folder, "/ids-forged-unread.json")),
+            ids_forged_starred: include_str!(concat!($folder, "/ids-forged-starred.json")),
             subscriptions: include_str!(concat!($folder, "/subscriptions.json")),
             unknown_call: include_str!(concat!($folder, "/unknown-call.txt")),
             refusals: [
@@ -53,16 +67,33 @@ fn token_of(text: &str) -> Token {
     read_token(text).ok().unwrap()
 }
 
-/// Reads the answer to a request for these.
+/// The lists of a server that names these as newest, unread and saved.
+fn lists_of([newest, unread, saved]: [&str; 3]) -> Lists {
+    let mut lists = Lists::default();
+    for body in [newest, saved, unread] {
+        assert!(lists.request().is_some());
+        lists.add(body).unwrap();
+    }
+    assert!(lists.request().is_none());
+    lists
+}
+
+/// Reads the answer to a request for these. The lists confirm every mark.
 fn read_items(body: &str, asked: &[ItemId]) -> Result<Items, BadAnswer> {
+    let none = page([], None);
+    let all = page(asked.iter().map(|id| id.0), None);
+    read_with(&lists_of([&all, &none, &all]), body, asked)
+}
+
+fn read_with(lists: &Lists, body: &str, asked: &[ItemId]) -> Result<Items, BadAnswer> {
     let mut groups = items(asked);
-    let read = groups.next().unwrap().read(body);
+    let read = groups.next().unwrap().read(body, lists);
     assert!(groups.next().is_none());
     read
 }
 
 fn print(link: &str, title: &str) -> Print {
-    Print::new(Some(&url(link)), title)
+    Print::new(Some(&url(link)), Some(title), None)
 }
 
 fn numbers(range: std::ops::Range<i64>) -> Vec<ItemId> {
@@ -84,13 +115,18 @@ fn page(ids: impl IntoIterator<Item = i64>, continuation: Option<&str>) -> Strin
     json!({ "itemRefs": refs, "continuation": continuation }).to_string()
 }
 
-/// An article as both servers write it.
+/// The state that every article has on both servers.
+const ALL: &str = "user/-/state/com.google/reading-list";
+
+/// An article as both servers write it, with these beside the state that all have.
 fn item(id: &str, link: &str, categories: Value) -> Value {
+    let mut all = vec![json!(ALL)];
+    all.extend(categories.as_array().unwrap().iter().cloned());
     json!({
         "id": format!("{LONG}{id}"),
         "title": "A lamp",
         "canonical": [{ "href": link }],
-        "categories": categories,
+        "categories": all,
         "origin": { "streamId": "feed/1" },
         "summary": { "content": "<p>Text</p>" },
     })
@@ -98,6 +134,14 @@ fn item(id: &str, link: &str, categories: Value) -> Value {
 
 fn good(id: &str) -> Value {
     item(id, "https://a.example/1", json!([]))
+}
+
+fn marks_of(item: &ServerItem) -> (Option<bool>, Option<bool>) {
+    (item.is_read, item.is_saved)
+}
+
+fn told((is_read, is_saved): (bool, bool)) -> (Option<bool>, Option<bool>) {
+    (Some(is_read), Some(is_saved))
 }
 
 fn answer(items: &[Value]) -> String {
@@ -133,7 +177,7 @@ fn each_request_says_what_it_asks() {
     for (request, path, query) in gets {
         assert_eq!(request.path, path);
         assert_eq!(request.query().as_deref(), query);
-        assert_eq!(request.body(Some(&token_of("tok"))), None);
+        assert_eq!(request.body(None), Ok(None));
     }
     let lists = [
         (
@@ -151,7 +195,7 @@ fn each_request_says_what_it_asks() {
         assert_eq!(request.path, "/reader/api/0/stream/items/ids");
         let query = format!("output=json&{stream}&n=10000");
         assert_eq!(request.query(), Some(query));
-        assert_eq!(request.body(Some(&token_of("tok"))), None);
+        assert_eq!(request.body(None), Ok(None));
     }
 }
 
@@ -160,7 +204,7 @@ fn a_login_has_the_password_only_in_its_form() {
     let request = login("ann & bob", "a=b&c+d");
     assert_eq!(request.path, "/accounts/ClientLogin");
     assert_eq!(request.query(), None);
-    let body = request.body(None).unwrap();
+    let body = request.body(None).unwrap().unwrap();
     assert_eq!(body, "Email=ann+%26+bob&Passwd=a%3Db%26c%2Bd");
     assert_eq!(request.needs, Needs::Nothing);
     let login = read_login("Auth=ann/0").ok().unwrap();
@@ -189,7 +233,7 @@ fn a_change_carries_the_token() {
         assert_eq!(group, ids);
         assert_eq!(request.path, "/reader/api/0/edit-tag");
         assert_eq!(request.query(), None);
-        let body = request.body(Some(&token_of("to&k"))).unwrap();
+        let body = request.body(Some(&token_of("to&k"))).unwrap().unwrap();
         assert_eq!(body, format!("{value}&i=5&i=-355401917359550817&T=to%26k"));
     }
 }
@@ -199,7 +243,7 @@ fn a_request_has_a_limited_number_of_articles() {
     let ids = numbers(0..501);
     let count = |request: &Request| {
         assert_eq!(request.needs, Needs::LoginAndToken);
-        let body = request.body(Some(&token_of("t"))).unwrap();
+        let body = request.body(Some(&token_of("t"))).unwrap().unwrap();
         body.matches("i=").count()
     };
     let changes: Vec<_> = set_mark(&ids, Mark::Read, true)
@@ -212,7 +256,8 @@ fn a_request_has_a_limited_number_of_articles() {
     assert_eq!(first.path, "/reader/api/0/stream/items/contents");
     assert!(
         first
-            .body(None)
+            .body(Some(&token_of("t")))
+            .unwrap()
             .unwrap()
             .starts_with("output=json&i=0&i=1&")
     );
@@ -226,11 +271,13 @@ fn a_feed_is_added_with_its_address_and_folder_only() {
     let link = url("https://a.example/feed?a=1&b=2");
     let body = |folder| {
         add_feed(&link, folder)
+            .unwrap()
             .body(Some(&token_of("tok")))
+            .unwrap()
             .unwrap()
     };
     assert_eq!(
-        add_feed(&link, None).path,
+        add_feed(&link, None).unwrap().path,
         "/reader/api/0/subscription/edit"
     );
     let start = "ac=subscribe&s=feed%2Fhttps%3A%2F%2Fa.example%2Ffeed%3Fa%3D1%26b%3D2";
@@ -255,9 +302,12 @@ fn no_request_removes_anything() {
                 .map(|list| IdList::new(list).request().unwrap()),
         )
         .chain([login("a", "b"), token(), feeds()])
-        .chain([add_feed(&url("https://a.example/"), Some("unsubscribe"))]);
+        .chain([add_feed(&url("https://a.example/"), Some("unsubscribe")).unwrap()]);
     for request in all {
-        let form = request.body(Some(&token_of("t"))).unwrap_or_default();
+        let form = request
+            .body(Some(&token_of("t")))
+            .unwrap()
+            .unwrap_or_default();
         let pairs: Vec<_> = url::form_urlencoded::parse(form.as_bytes()).collect();
         assert!(
             !["disable-tag", "rename-tag", "mark-all-as-read"]
@@ -293,9 +343,12 @@ fn reads_the_answers_of_both_servers() {
         assert!(answer.gone.is_empty());
         let marks: Vec<_> = newest
             .iter()
-            .map(|id| (answer.found[id].is_read, answer.found[id].is_saved))
+            .map(|id| marks_of(&answer.found[id]))
             .collect();
-        assert_eq!(marks, [(true, false), (false, true), (true, true)]);
+        assert_eq!(
+            marks,
+            [(true, false), (false, true), (true, true)].map(told)
+        );
         // The fourth was not asked for.
         assert_eq!(answer.found.len(), 3);
         let link = print("https://site.example/tea/1?id=1", "").link;
@@ -580,7 +633,7 @@ fn a_folder_named_like_a_mark_is_no_mark() {
         let body = answer(&[item("0000000000000001", "https://a.example/", categories)]);
         let items = read_all(&body, &[1]);
         let item = &items.found[&ItemId(1)];
-        (item.is_read, item.is_saved)
+        marks_of(item)
     };
     let none = [
         "user/-/label/user/-/state/com.google/read",
@@ -595,14 +648,14 @@ fn a_folder_named_like_a_mark_is_no_mark() {
         "read",
         "",
     ];
-    assert_eq!(marks(json!(none)), (false, false));
+    assert_eq!(marks(json!(none)), told((false, false)));
     assert_eq!(
         marks(json!(["user/-/state/com.google/read"])),
-        (true, false)
+        told((true, false))
     );
     assert_eq!(
         marks(json!(["user/123/state/com.google/starred"])),
-        (false, true)
+        told((false, true))
     );
 }
 
@@ -619,15 +672,25 @@ fn an_article_in_doubt_has_no_marks_and_is_not_gone() {
         item[field] = value;
         item
     };
-    let star = json!(["user/-/state/com.google/starred"]);
-    let many = vec!["user/-/label/a"; 5_000];
+    let starred = item(
+        id,
+        "https://a.example/1",
+        json!(["user/-/state/com.google/starred"]),
+    );
+    let many = [vec![ALL], vec!["user/-/label/a"; 5_000]].concat();
     // Without a list of marks, "unread" and "no star" would only be a guess.
     let odd = [
         vec![without("categories")],
         vec![with("categories", json!(null))],
         vec![with("categories", json!({}))],
         vec![with("categories", json!("user/-/state/com.google/read"))],
-        vec![with("categories", json!([5]))],
+        vec![with("categories", json!([ALL, 5]))],
+        // Both servers write the state of all articles for each, so here nothing was told.
+        vec![with("categories", json!([]))],
+        vec![with(
+            "categories",
+            json!(["user/-/label/a", "user/-/state/com.google/read"]),
+        )],
         vec![with("categories", json!(many))],
         vec![without("origin")],
         vec![with("origin", json!({ "streamId": 1 }))],
@@ -638,7 +701,7 @@ fn an_article_in_doubt_has_no_marks_and_is_not_gone() {
         vec![json!([id])],
         vec![json!(null)],
         // Twice, and not the same.
-        vec![good(id), with("categories", star)],
+        vec![good(id), starred],
         vec![
             good(id),
             item(id, "https://a.example/2", json!([])),
@@ -699,7 +762,7 @@ fn a_strange_link_is_none() {
     let items = read_all(&answer(&[odd]), &[1]);
     assert_eq!(
         items.found[&ItemId(1)].print,
-        print("https://a.example/3", "")
+        Print::new(Some(&url("https://a.example/3")), None, None)
     );
 }
 
@@ -848,6 +911,14 @@ fn a_link_that_miniflux_wrote_anew_is_the_same() {
         link("https://a.example/?q=%25FF")
     );
     assert_ne!(
+        link("https://a.example/?q=%FF"),
+        link("https://a.example/?q%3D%25FF")
+    );
+    assert_eq!(
+        link("https://a.example/?q=%f&b=%"),
+        link("https://a.example/?b=%25&q=%25f")
+    );
+    assert_ne!(
         link("https://a.example/?a=1&a=0"),
         link("https://a.example/?a=0&a=1")
     );
@@ -857,30 +928,30 @@ fn a_link_that_miniflux_wrote_anew_is_the_same() {
 #[test]
 fn the_articles_of_one_server_are_found_on_the_other() {
     let read = |server: Recorded| -> Vec<(String, Print)> {
-        let answer: Value = serde_json::from_str(server.items_odd).unwrap();
-        let items = answer["items"].as_array().unwrap();
-        let ids: Vec<_> = items
-            .iter()
-            .map(|item| ItemId::parse(item["id"].as_str().unwrap()).unwrap())
-            .collect();
+        let written = written(server.items_odd);
+        let ids: Vec<_> = written.iter().map(|(id, _)| *id).collect();
         let read = read_items(server.items_odd, &ids).unwrap();
         assert_eq!(read.found.len(), 17);
-        items
-            .iter()
-            .zip(&ids)
-            .map(|(item, id)| {
-                let link = url(item["canonical"][0]["href"].as_str().unwrap());
-                (link.path().to_string(), read.found[id].print)
-            })
+        let prints = written.iter();
+        prints
+            .map(|(id, link)| (link.path().to_string(), read.found[id].print))
             .collect()
     };
     let (freshrss, miniflux) = (read(FRESHRSS), read(MINIFLUX));
-    for (path, print) in &freshrss {
-        let found = find_item(*print, miniflux.iter().map(|(path, print)| (path, *print)));
-        // Miniflux lost the whole query of this one, because of its `;`.
-        let expected = (path != "/b/8/").then_some(path);
-        assert_eq!(found, expected);
-    }
+    let theirs = numbered(freshrss.iter().map(|(_, print)| *print));
+    let ours: Vec<_> = miniflux
+        .iter()
+        .map(|(path, print)| (path.as_str(), *print))
+        .collect();
+    let found = pairs(&theirs, &ours);
+    let missing: Vec<_> = (0..)
+        .zip(&freshrss)
+        .filter(|(at, (path, _))| !found.contains(&(ItemId(*at), path)))
+        .map(|(_, (path, _))| path.as_str())
+        .collect();
+    // Miniflux lost the whole query of this one, because of its `;`.
+    assert_eq!(missing, ["/b/8/"]);
+    assert_eq!(found.len(), 16);
     let title = |prints: &[(String, Print)], path: &str| {
         prints
             .iter()
@@ -894,37 +965,350 @@ fn the_articles_of_one_server_are_found_on_the_other() {
     }
 }
 
+/// These as articles of a server, with their places as IDs.
+fn numbered(prints: impl IntoIterator<Item = Print>) -> Vec<(ItemId, Print)> {
+    (0..).map(ItemId).zip(prints).collect()
+}
+
+/// Which of ours belongs to each of theirs, by their places.
+fn found(theirs: &[Print], ours: &[Print]) -> Vec<(i64, i64)> {
+    let theirs = numbered(theirs.iter().copied());
+    let ours: Vec<_> = (0..).zip(ours.iter().copied()).collect();
+    let pairs = pairs(&theirs, &ours);
+    pairs.into_iter().map(|(id, own)| (id.0, own)).collect()
+}
+
 #[test]
-fn the_title_decides_only_between_equal_links() {
-    let (one, two) = ("https://a.example/1", "https://a.example/2");
-    let find = |link: &str, title: &str, ours: &[(&str, &str)]| {
-        let ours = ours
-            .iter()
-            .map(|(link, title)| print(link, title))
-            .enumerate();
-        find_item(print(link, title), ours)
+fn a_mark_reaches_no_other_article_with_the_same_link() {
+    // The fragment is no part of the link here, so that all versions share one.
+    let version = |number| {
+        let link = url(&format!("https://a.example/changelog#v{number}"));
+        Print::new(Some(&link), Some(&format!("Version {number}")), None)
     };
-    assert_eq!(find(one, "new title", &[(two, "b"), (one, "a")]), Some(1));
+    let theirs = [1, 2, 3].map(version);
+    assert_eq!(found(&theirs, &[version(3)]), [(2, 0)]);
+    // Also when only the wrong one is known yet.
+    assert_eq!(found(&theirs[..1], &[version(3)]), []);
+    assert_eq!(found(&[version(3)], &theirs), [(0, 2)]);
+}
+
+#[test]
+fn link_and_title_must_both_agree() {
+    let (one, two) = ("https://a.example/1", "https://a.example/2");
+    let a = print(one, "a");
+    assert_eq!(found(&[a], &[a]), [(0, 0)]);
+    assert_eq!(found(&[a], &[print(one, "b")]), []);
+    assert_eq!(found(&[a], &[print(two, "a")]), []);
+    assert_eq!(found(&[a], &[]), []);
     assert_eq!(
-        find(one, "b", &[(one, "a"), (one, "b"), (two, "b")]),
-        Some(1)
+        found(&[a], &[print(one, "b"), a, print(two, "a")]),
+        [(0, 1)]
     );
-    // In doubt, none.
-    assert_eq!(find(one, "c", &[(one, "a"), (one, "b")]), None);
-    assert_eq!(find(one, "a", &[(one, "a"), (one, "a")]), None);
-    assert_eq!(find(one, "a", &[(two, "a")]), None);
-    assert_eq!(find(one, "a", &[]), None);
-    let without = Print::new(None, "a");
-    assert_eq!(find_item(without, [((), without)]), None);
+    // In doubt, none: two there, two here.
+    assert_eq!(found(&[a, a], &[a]), []);
+    assert_eq!(found(&[a], &[a, a]), []);
+    // Without a link, or without a title there.
+    let no_link = Print::new(None, Some("a"), None);
+    assert_eq!(found(&[no_link], &[no_link]), []);
+    let no_title = Print::new(Some(&url(one)), None, None);
+    assert_eq!(found(&[no_title], &[a]), []);
+    assert_eq!(found(&[no_title], &[no_title]), []);
+}
+
+#[test]
+fn a_thread_of_every_week_is_not_that_of_the_last_one() {
+    const HOUR: i64 = 60 * 60;
+    let thread = |date| Print::new(Some(&url("https://a.example/")), Some("Open thread"), date);
+    let (last, this) = (thread(Some(0)), thread(Some(7 * 24 * HOUR)));
+    assert_eq!(found(&[last], &[this]), []);
+    assert_eq!(found(&[last, this], &[this]), [(1, 0)]);
+    assert_eq!(found(&[last, this], &[this, last]), [(0, 1), (1, 0)]);
+    // The first fits both of ours, so the second is in doubt too, though it fits only one.
+    let [x, a, y, b] = [0, 10, 20, 30].map(|hour| thread(Some(hour * HOUR)));
+    assert_eq!(found(&[a, b], &[x, y]), []);
+    assert_eq!(found(&[b, a], &[y, x]), []);
+    // Without an offset, each reader chooses its own.
+    assert_eq!(found(&[thread(Some(12 * HOUR))], &[last]), [(0, 0)]);
+    assert_eq!(found(&[thread(Some(12 * HOUR + 1))], &[last]), []);
+    // The server takes the time when it came if the feed has none.
+    assert_eq!(found(&[this], &[thread(None)]), [(0, 0)]);
+    assert_eq!(found(&[thread(None)], &[this]), []);
+    assert_eq!(
+        found(&[thread(Some(i64::MIN))], &[thread(Some(i64::MAX))]),
+        []
+    );
+}
+
+#[test]
+fn without_a_title_the_date_decides() {
+    let link = url("https://a.example/@ann/1");
+    let ours = Print::new(Some(&link), None, Some(100));
+    let made_up = |date| Print::new(Some(&link), Some("The text begins…"), date);
+    assert_eq!(found(&[made_up(Some(100))], &[ours]), [(0, 0)]);
+    assert_eq!(found(&[made_up(Some(101))], &[ours]), []);
+    assert_eq!(found(&[made_up(None)], &[ours]), []);
+    let undated = Print::new(Some(&link), None, None);
+    assert_eq!(found(&[made_up(Some(100)), made_up(None)], &[undated]), []);
+    // One with a title and one without could both be meant.
+    let titled = Print::new(Some(&link), Some("The text begins…"), Some(100));
+    assert_eq!(found(&[made_up(Some(100))], &[ours, titled]), []);
+}
+
+#[test]
+fn many_articles_with_one_link_and_title_end() {
+    let same = vec![print("https://a.example/", "a"); 50_000];
+    for ours in [&same[..], &same[..100]] {
+        within(Duration::from_secs(5), || {
+            assert_eq!(found(&same, ours), [])
+        });
+    }
+}
+
+/// The one that is skipped because too many fit it leaves a doubt for all that fit it.
+#[test]
+fn an_article_with_too_many_twins_leaves_a_doubt() {
+    let link = url("https://a.example/");
+    let dated = |title| Print::new(Some(&link), title, Some(0));
+    let theirs = [dated(Some("T")), dated(Some("U"))];
+    for twins in [99, 100, 101] {
+        let mut ours = vec![dated(Some("T")); twins];
+        ours.push(dated(None));
+        assert_eq!(found(&theirs, &ours), [], "{twins}");
+    }
+    // Without the first, the second is the only one.
+    let ours = [dated(Some("T")), dated(None)];
+    assert_eq!(found(&theirs[1..], &ours), [(0, 1)]);
+}
+
+/// What both servers and our own reader make of the same two feeds.
+#[test]
+fn our_articles_are_found_on_both_servers() {
+    let ours: Vec<(String, Print)> = [include_str!("titles.xml"), include_str!("words.xml")]
+        .into_iter()
+        .flat_map(|body| FeedSource.parse(&response(body)).unwrap().items)
+        .map(|item| {
+            let link = item.link.unwrap();
+            let date = item
+                .metadata
+                .published
+                .map(|date| date.value.at.as_second());
+            let title = item
+                .metadata
+                .title
+                .as_ref()
+                .map(|title| title.value.as_str());
+            let name = [link.path(), link.fragment().unwrap_or_default()].concat();
+            (name, Print::new(Some(&link), title, date))
+        })
+        .collect();
+    assert_eq!(ours.len(), 20);
+    let ours: Vec<_> = ours
+        .iter()
+        .map(|(name, print)| (name.as_str(), *print))
+        .collect();
+    for server in [FRESHRSS, MINIFLUX] {
+        let written = written(server.items_titles);
+        let ids: Vec<_> = written.iter().map(|(id, _)| *id).collect();
+        let read = read_items(server.items_titles, &ids).unwrap();
+        let theirs: Vec<_> = ids.iter().map(|id| (*id, read.found[id].print)).collect();
+        let found = pairs(&theirs, &ours);
+        for (id, own) in &found {
+            let link = &written.iter().find(|(known, _)| known == id).unwrap().1;
+            assert_eq!(
+                [link.path(), link.fragment().unwrap_or_default()].concat(),
+                *own
+            );
+        }
+        let mut missing: Vec<_> = ours.iter().map(|(name, _)| *name).collect();
+        missing.retain(|name| !found.iter().any(|(_, own)| own == name));
+        // The feed moved the date of one by three days, and Miniflux keeps the first date.
+        let expected: &[_] = match server.kind {
+            Kind::FreshRss => &[],
+            Kind::Miniflux => &["/t/11"],
+        };
+        assert_eq!(missing, expected, "{:?}", server.kind);
+    }
+}
+
+/// The ID and link of each article in a recorded answer.
+fn written(body: &str) -> Vec<(ItemId, Url)> {
+    let answer: Value = serde_json::from_str(body).unwrap();
+    let items = answer["items"].as_array().unwrap().iter();
+    items
+        .map(|item| {
+            let id = ItemId::parse(item["id"].as_str().unwrap()).unwrap();
+            (id, url(item["canonical"][0]["href"].as_str().unwrap()))
+        })
+        .collect()
+}
+
+fn response(body: &str) -> Response {
+    Response {
+        final_url: url("https://site.example/feed.xml"),
+        status: 200,
+        body: body.to_string(),
+        content_type: None,
+        etag: None,
+        last_modified: None,
+        retry_after: None,
+    }
 }
 
 #[test]
 fn titles_are_compared_as_they_are_shown() {
-    let title = |text: &str| Print::new(None, text).title;
-    assert_eq!(title("AT＆T ＜b＞ ＂hi＂"), title("AT&T <b> \"hi\""));
+    let title = |text: &str| Print::new(None, Some(text), None).title;
+    assert_eq!(title("AT＆T ＂hi＂"), title("AT&T \"hi\""));
     assert_eq!(title(" two \n  spaces\u{202e} "), title("two spaces"));
-    assert_eq!(title("\u{200b}"), title(""));
+    assert_eq!(title("It＆#8217;s ＜em＞new＜/em＞"), title("It’s new"));
+    assert_eq!(title("Use &lt;div&gt; well"), title("Use <div> well"));
+    assert_ne!(title("1 < 2"), title("1 > 2"));
+    assert_ne!(title("a <b"), title("a "));
     assert_ne!(title("Lamp"), title("lamp"));
+    for empty in ["", " ", "\u{200b}", "<b></b>"] {
+        assert_eq!(title(empty), None, "{empty:?}");
+    }
+    for bad in ["<", "<a", "&", "&lt;", "<a>", "&#"] {
+        let bad = bad.repeat(1_000_000);
+        within(Duration::from_secs(1), || title(&bad));
+    }
+}
+
+// Marks that a feed writes itself
+
+#[test]
+fn a_feed_cannot_mark_its_own_articles() {
+    for server in [FRESHRSS, MINIFLUX] {
+        let written = written(server.items_forged);
+        let ids: Vec<_> = written.iter().map(|(id, _)| *id).collect();
+        let none = page([], None);
+        let lists = lists_of([&none, server.ids_forged_unread, server.ids_forged_starred]);
+        let read = read_with(&lists, server.items_forged, &ids).unwrap();
+        assert_eq!((ids.len(), read.found.len()), (19, 19));
+        // What was marked by hand, and nothing else.
+        for (id, link) in &written {
+            let is_read = ["/m/1", "/m/5"].contains(&link.path());
+            let is_saved = ["/m/3", "/m/5", "/m/9"].contains(&link.path());
+            assert_eq!(
+                marks_of(&read.found[id]),
+                told((is_read, is_saved)),
+                "{link}"
+            );
+        }
+    }
+    // FreshRSS does write what the feed says beside its own marks.
+    assert!(
+        FRESHRSS
+            .items_forged
+            .contains(r#""user/1/state/com.google/starred""#)
+    );
+}
+
+#[test]
+fn a_mark_that_the_lists_do_not_confirm_is_not_told() {
+    let both = json!([
+        "user/-/state/com.google/read",
+        "user/-/state/com.google/starred"
+    ]);
+    let marked = answer(&[item("0000000000000001", "https://a.example/", both)]);
+    let plain = answer(&[good("0000000000000001")]);
+    let read = |lists: &Lists, body: &str| {
+        let items = read_with(lists, body, &[ItemId(1)]).unwrap();
+        marks_of(&items.found[&ItemId(1)])
+    };
+    let none = page([], None);
+    let one = page([1], None);
+    assert_eq!(
+        read(&lists_of([&one, &none, &one]), &marked),
+        told((true, true))
+    );
+    assert_eq!(
+        read(&lists_of([&one, &one, &none]), &marked),
+        told((false, false))
+    );
+    // Without the mark there is nothing to confirm.
+    assert_eq!(
+        read(&lists_of([&one, &none, &one]), &plain),
+        told((false, false))
+    );
+    assert_eq!(read(&Lists::default(), &plain), told((false, false)));
+    assert_eq!(read(&Lists::default(), &marked), (None, None));
+
+    // Lists that are not whole.
+    let odd = json!({ "itemRefs": [{ "id": "2" }, { "id": "x" }] }).to_string();
+    let long = page(2..50_003, None);
+    for cut in [&odd, &long] {
+        assert_eq!(read(&lists_of([&one, cut, cut]), &marked), (None, None));
+    }
+    let mut stuck = Lists::default();
+    for _ in 0..2 {
+        stuck.add(&one).unwrap();
+    }
+    stuck.add(&page([2], Some("a"))).unwrap();
+    assert_eq!(read(&stuck, &marked), (None, Some(true)));
+    stuck.add(&page([2], Some("a"))).unwrap();
+    assert!(stuck.request().is_none());
+    assert_eq!(read(&stuck, &marked), (None, Some(true)));
+}
+
+#[test]
+fn the_unread_are_asked_for_last() {
+    let mut lists = Lists::default();
+    let mut asked = vec![];
+    for body in [
+        page([3, 2], Some("a")),
+        page([1], None),
+        page([2], None),
+        page([1, 9], None),
+    ] {
+        asked.push(lists.request().unwrap().query().unwrap());
+        lists.add(&body).unwrap();
+    }
+    assert!(asked[1].ends_with("&c=a"));
+    let is_unread: Vec<_> = asked.iter().map(|query| query.contains("&xt=")).collect();
+    assert_eq!(is_unread, [false, false, false, true]);
+    assert!(asked[2].contains("starred"));
+    assert!(lists.request().is_none());
+    assert_eq!(lists.ids(List::Newest), [3, 2, 1].map(ItemId));
+    assert_eq!(lists.ids(List::Unread), [1, 9].map(ItemId));
+    assert_eq!(lists.ids(List::Saved), [ItemId(2)]);
+    // An answer that comes twice belongs to no list.
+    assert_eq!(lists.add(&page([5], None)), Err(BadAnswer));
+}
+
+#[test]
+fn a_change_without_its_token_is_an_error() {
+    let ids = [ItemId(1)];
+    let change = set_mark(&ids, Mark::Read, true).next().unwrap().1;
+    assert_eq!(change.body(None), Err(NoToken));
+    assert_eq!(items(&ids).next().unwrap().request.body(None), Err(NoToken));
+    let add = add_feed(&url("https://a.example/"), None).unwrap();
+    assert_eq!(add.body(None), Err(NoToken));
+}
+
+#[test]
+fn a_feed_with_a_login_is_not_added() {
+    for link in [
+        "https://ann:pw@a.example/",
+        "https://ann@a.example/",
+        "https://:pw@a.example/",
+    ] {
+        assert!(add_feed(&url(link), None).is_none(), "{link}");
+    }
+}
+
+#[test]
+fn the_addresses_of_feeds_stay_out_of_logs() {
+    let read = feeds_of(&[feed(
+        "feed/1",
+        "https://ann:pw@a.example/feed?token=secret",
+        "Paid podcast",
+    )]);
+    assert_eq!(read.feeds.len(), 1);
+    let logged = format!("{read:?} {:?}", read.feeds[0]);
+    assert!(logged.contains("Paid podcast"));
+    for secret in ["ann", "pw", "secret", "a.example"] {
+        assert!(!logged.contains(secret), "{logged}");
+    }
 }
 
 #[test]
@@ -947,11 +1331,11 @@ fn an_answer_says_how_large_it_may_be() {
 
 #[test]
 fn stored_prints_stay_valid() {
-    // FNV-1a of `https://a.example/b?a=2+3&z=1` and of `Q&A <b>`.
+    // FNV-1a of `https://a.example/b?a=2+3&z=1` and of `Q&A b`.
     let print = print(
         "https://a.example/b?z=1&utm_source=x&a=2%203&mtm_x=1#c",
-        "Q＆A  <b>",
+        "Q＆amp;A  <i>b</i>",
     );
     assert_eq!(print.link, Some(0xca79_498e_a298_5c67));
-    assert_eq!(print.title, 0x326a_fa7b_e3e7_8365);
+    assert_eq!(print.title, Some(0xc0af_ebf1_2984_e15f));
 }
