@@ -80,7 +80,7 @@ export const Header = memo(function Header({ article, titleId, changed }: { arti
   const updatedDay = updated && day.format(new Date(updated));
   const titleDirection = useDirection({ Text: title || opening });
   return (
-    <header className="mb-[2em]">
+    <header className="@container mb-[2em]">
       {changed ?? <h1 id={titleId} dir={titleDirection} className={title ? cn(titleLook, "text-balance") : "sr-only"}>
         {articleName(title || opening, t)}
       </h1>}
