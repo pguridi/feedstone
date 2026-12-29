@@ -26,6 +26,16 @@ pub struct Prices {
 }
 
 impl Prices {
+    pub(super) fn map(&self, change: impl Fn(u64) -> u64) -> Self {
+        Prices {
+            input: change(self.input),
+            cached: change(self.cached),
+            written: change(self.written),
+            output: change(self.output),
+            request: change(self.request),
+        }
+    }
+
     /// What a use costs, whatever its own `cost` says. `None` when these prices do not hold for it, or it
     /// cannot be right.
     pub fn cost(&self, used: &Use) -> Option<u64> {

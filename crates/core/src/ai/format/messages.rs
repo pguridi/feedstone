@@ -3,8 +3,8 @@
 use serde_json::{Value, json};
 
 use super::{
-    Ask, Came, Fault, Model, Thinking, checked, complete, has, listed, maybe_tokens, quoted,
-    rules_of, text_at, tokens,
+    Ask, Came, Fault, Format, Model, Thinking, checked, complete, has, length, listed,
+    maybe_tokens, quoted, rules_of, text_at, tokens,
 };
 use crate::ai::Use;
 use crate::ai::prices::{self, Prices};
@@ -13,23 +13,35 @@ pub(super) fn request(ask: &Ask) -> Value {
     let mut body = json!({
         "model": ask.model.id,
         "max_tokens": ask.max_answer,
-        "system": [{
-            "type": "text",
-            "text": rules_of(ask),
-            "cache_control": {"type": "ephemeral"},
-        }],
+        "system": [{"type": "text", "text": rules_of(ask)}],
         "messages": [{"role": "user", "content": quoted(ask.text)}],
         "output_config": {"format": {"type": "json_schema", "schema": ask.schema.json()}},
     });
-    match ask.model.thinking {
-        Thinking::Off => body["thinking"] = json!({"type": "disabled"}),
-        Thinking::Low => body["output_config"]["effort"] = "low".into(),
-        Thinking::Never | Thinking::Unknown => {}
+    if !ask.is_bare {
+        body["system"][0]["cache_control"] = json!({"type": "ephemeral"});
+    }
+    match ask.effort() {
+        Some("none") => body["thinking"] = json!({"type": "disabled"}),
+        Some(effort) => body["output_config"]["effort"] = effort.into(),
+        None => {}
     }
     body
 }
 
 pub(super) fn used(body: &Value, prices: Option<&Prices>) -> Option<Use> {
+    // We ask for none of this, and each has other prices.
+    let is_usual = ["service_tier", "speed"]
+        .iter()
+        .all(|field| !has(&body["usage"], field) || body["usage"][field] == "standard");
+    let for_an_hour = maybe_tokens(body, "/usage/cache_creation/ephemeral_1h_input_tokens");
+    if prices.is_some() && !(is_usual && for_an_hour == Some(0)) {
+        return None;
+    }
+    let is_global = text_at(body, "/usage/inference_geo") == Some("global");
+    let prices = prices.map(|prices| match is_global {
+        true => *prices,
+        false => Format::Anthropic.highest(prices),
+    });
     let cached = maybe_tokens(body, "/usage/cache_read_input_tokens")?;
     let written = maybe_tokens(body, "/usage/cache_creation_input_tokens")?;
     let used = Use {
@@ -40,7 +52,8 @@ pub(super) fn used(body: &Value, prices: Option<&Prices>) -> Option<Use> {
         output: tokens(body, "/usage/output_tokens")?,
         cost: None,
     };
-    checked(used, prices)
+    let thinking = maybe_tokens(body, "/usage/output_tokens_details/thinking_tokens")?;
+    checked(used, thinking, 0, prices.as_ref())
 }
 
 pub(super) fn came(body: &Value) -> Came {
@@ -61,6 +74,11 @@ pub(super) fn came(body: &Value) -> Came {
 }
 
 pub(super) fn model(entry: &Value) -> Option<Model> {
+    // A retired one refuses every request. What the list does not say is no reason.
+    let schema = entry.pointer("/capabilities/structured_outputs/supported");
+    if text_at(entry, "/lifecycle") == Some("retired") || schema == Some(&Value::Bool(false)) {
+        return None;
+    }
     let model = listed(text_at(entry, "/id"), text_at(entry, "/display_name"))?;
     let can = |path: &str| entry.pointer(path) == Some(&Value::Bool(true));
     let thinking = if can("/capabilities/thinking/types/disabled/supported") {
@@ -73,6 +91,8 @@ pub(super) fn model(entry: &Value) -> Option<Model> {
     Some(Model {
         prices: prices::of(&model.id),
         thinking,
+        longest_input: length(entry, "/max_input_tokens"),
+        longest_answer: length(entry, "/max_tokens"),
         ..model
     })
 }

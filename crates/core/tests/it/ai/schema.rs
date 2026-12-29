@@ -84,6 +84,10 @@ fn a_schema_above_a_limit_is_found() {
 fn a_topic_with_other_capitals_is_ours() {
     let labels = read(r#" {"words": "a", "topics": ["Economy", "WORLD_news"]} "#).unwrap();
     assert_eq!(labels.topics, ["economy", "world_news"]);
+
+    let brands = Schema::Object(vec![("brand", Schema::OneOf(vec!["GitHub", "LaTeX"]))]);
+    let answer: Value = brands.read(r#"{"brand":"github"}"#).unwrap();
+    assert_eq!(answer, json!({"brand": "GitHub"}));
 }
 
 #[test]
@@ -95,6 +99,12 @@ fn a_field_twice() {
     ] {
         assert_eq!(read(answer), Err(DoesNotFit), "{answer}");
     }
+}
+
+#[test]
+fn the_same_topic_twice_counts_once() {
+    let labels = read(r#"{"topics":["law","economy","LAW"],"words":"a"}"#).unwrap();
+    assert_eq!(labels.topics, ["law", "economy"]);
 }
 
 #[test]

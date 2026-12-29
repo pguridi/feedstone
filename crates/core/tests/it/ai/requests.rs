@@ -1,12 +1,16 @@
 //! What is sent.
 
 use feedstone_core::ai::format::{Ask, Format, Model, Thinking};
-use feedstone_core::ai::prices::Prices;
+use feedstone_core::ai::prices::{self, Prices};
 use serde_json::{Value, json};
 
 use super::{ALL, labels, model, rules};
 
 fn sent(format: Format, model: &Model, text: &str) -> Value {
+    sent_as(format, model, text, false)
+}
+
+fn sent_as(format: Format, model: &Model, text: &str, is_bare: bool) -> Value {
     let (rules, schema) = (rules(), labels());
     let max_answer = 500;
     let ask = Ask {
@@ -15,6 +19,7 @@ fn sent(format: Format, model: &Model, text: &str) -> Value {
         text,
         schema: &schema,
         max_answer,
+        is_bare,
     };
     serde_json::from_str(&format.request(&ask)).unwrap()
 }
@@ -33,6 +38,7 @@ fn openai_gets_the_cache_marked_after_the_rules() {
     let expected = json!({
         "model": "gpt-6-luna",
         "store": false,
+        "service_tier": "default",
         "max_output_tokens": 500,
         "input": [
             {"role": "developer", "content": [{
@@ -49,6 +55,134 @@ fn openai_gets_the_cache_marked_after_the_rules() {
         }},
     });
     assert_eq!(body, expected);
+}
+
+/// https://developers.openai.com/api/docs/guides/prompt-caching: from GPT-5.6 on.
+#[test]
+fn the_cache_is_marked_by_the_version_and_not_by_a_list() {
+    let is_marked = |id: &str| {
+        let body = sent(Format::OpenAi, &model(id, Thinking::Unknown), "a");
+        let marks = [&body, &body["input"][0]["content"][0]]
+            .map(|part| part.to_string().contains("\"mode\":\"explicit\""));
+        assert_eq!(marks[0], marks[1], "{id}");
+        marks[0]
+    };
+    for id in [
+        "gpt-5.6-luna",
+        "gpt-5.6",
+        "gpt-5.10-sol",
+        "gpt-6-luna",
+        "gpt-6.1-terra",
+        "gpt-7",
+        "gpt-12.3-nobody-knows-2031-01-01",
+    ] {
+        assert!(is_marked(id), "{id}");
+    }
+    for id in [
+        "gpt-5.5",
+        "gpt-5-mini",
+        "gpt-4o",
+        "gpt-4.10",
+        "gpt-oss-120b",
+        "gpt-image-2",
+        "gpt-",
+        "gpt-6x",
+        "gpt-6.x",
+        "gpt-6.1.2",
+        "gpt-99999999999999999999",
+        "gpt-+6",
+        "o3",
+        "chatgpt-6",
+    ] {
+        assert!(!is_marked(id), "{id}");
+    }
+}
+
+/// The names are of nobody. Everything here is in the documents for every model.
+#[test]
+fn a_model_that_nobody_knows_gets_a_plain_request() {
+    for (format, id, fields) in [
+        (
+            Format::OpenAi,
+            "omega-1",
+            vec![
+                "input",
+                "max_output_tokens",
+                "model",
+                "service_tier",
+                "store",
+                "text",
+            ],
+        ),
+        (
+            Format::Anthropic,
+            "claude-omega-1",
+            vec!["max_tokens", "messages", "model", "output_config", "system"],
+        ),
+        (
+            Format::OpenRouter,
+            "omega/omega-1",
+            vec![
+                "max_tokens",
+                "messages",
+                "model",
+                "provider",
+                "response_format",
+            ],
+        ),
+        (
+            Format::Own,
+            "omega",
+            vec!["max_tokens", "messages", "model", "response_format"],
+        ),
+    ] {
+        let body = sent(format, &model(id, Thinking::Unknown), "a");
+        let names: Vec<_> = body.as_object().unwrap().keys().collect();
+        assert_eq!(names, fields, "{format:?}");
+        assert!(body["provider"].get("max_price").is_none());
+        assert!(body["output_config"].get("effort").is_none());
+    }
+}
+
+#[test]
+fn the_second_try_leaves_out_what_a_model_can_refuse() {
+    for format in ALL {
+        for thinking in [Thinking::Off, Thinking::Low] {
+            let body = sent_as(format, &model("gpt-6-luna", thinking), "a", true);
+            for extra in ["reasoning", "thinking", "effort", "cache"] {
+                assert!(!body.to_string().contains(extra), "{format:?} {extra}");
+            }
+        }
+    }
+    // Without it a project could take the dearer tier, and our price would not hold.
+    let tier =
+        |id| sent_as(Format::OpenAi, &model(id, Thinking::Off), "a", true)["service_tier"].clone();
+    assert_eq!(tier("gpt-6-luna"), "default");
+    assert_eq!(tier("omega-1"), Value::Null);
+}
+
+#[test]
+fn the_longest_answer_has_the_name_of_the_list() {
+    let mut mini = model("a", Thinking::Off);
+    mini.answer_limit = "max_completion_tokens";
+    let body = sent(Format::OpenRouter, &mini, "a");
+    assert_eq!(body["max_completion_tokens"], 500);
+    assert!(body.get("max_tokens").is_none());
+}
+
+/// The list had the price of the slow tier on 2026-12-29, half of what the others take:
+/// https://openrouter.ai/api/v1/models/openai/gpt-6-luna/endpoints
+#[test]
+fn the_usual_providers_fit_below_the_highest_price() {
+    let usual = prices::of("gpt-6-luna").unwrap();
+    let slow = Prices {
+        input: usual.input / 2,
+        cached: usual.cached / 2,
+        written: usual.written / 2,
+        output: usual.output / 2,
+        request: 0,
+    };
+    assert_eq!(Format::OpenRouter.highest(&slow), usual);
 }
 
 /// Older ones refuse the marks of the cache, and some refuse any word about thinking.
@@ -82,7 +216,7 @@ fn anthropic_gets_the_cache_at_the_rules() {
 }
 
 #[test]
-fn openrouter_gets_the_highest_price_for_a_million_tokens() {
+fn openrouter_gets_twice_the_price_of_its_list() {
     let mut luna = model("gpt-6-luna", Thinking::Off);
     luna.prices = Some(Prices {
         request: 2_000_000,
@@ -103,7 +237,7 @@ fn openrouter_gets_the_highest_price_for_a_million_tokens() {
             "data_collection": "deny",
             "require_parameters": true,
             "max_price": {
-                "prompt": "0.100000000", "completion": "0.500000000", "request": "0.002000000",
+                "prompt": "0.200000000", "completion": "1.000000000", "request": "0.004000000",
             },
         },
         "reasoning": {"effort": "none"},

@@ -38,6 +38,9 @@ fn model(id: &str, thinking: Thinking) -> Model {
         name: id.into(),
         prices: prices::of(id),
         thinking,
+        longest_input: None,
+        longest_answer: None,
+        answer_limit: "max_tokens",
     }
 }
 

@@ -45,6 +45,21 @@ pub struct Ask<'a> {
     pub schema: &'a Schema,
     /// In tokens, with the thinking.
     pub max_answer: u32,
+    /// Without what a model could refuse: the thinking and the marks of the cache. For the second try after
+    /// [`Fault::FieldRefused`].
+    pub is_bare: bool,
+}
+
+impl Ask<'_> {
+    /// What to say about the thinking, if anything.
+    fn effort(&self) -> Option<&'static str> {
+        match self.model.thinking {
+            _ if self.is_bare => None,
+            Thinking::Off => Some("none"),
+            Thinking::Low => Some("low"),
+            Thinking::Never | Thinking::Unknown => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,8 +67,15 @@ pub struct Model {
     pub id: String,
     /// For the user, as one line of plain text.
     pub name: String,
+    /// As the provider names them. What a request can cost at most is [`Format::highest`].
     pub prices: Option<Prices>,
     pub thinking: Thinking,
+    /// In tokens, when the list says it. At OpenRouter the answer counts too.
+    pub longest_input: Option<u64>,
+    /// In tokens, with the thinking, when the list says it.
+    pub longest_answer: Option<u64>,
+    /// What Chat Completions calls the limit of an answer for this model.
+    pub answer_limit: &'static str,
 }
 
 /// What a model takes about its thinking. With [`Thinking::Low`] and [`Thinking::Unknown`] an answer needs
@@ -68,16 +90,6 @@ pub enum Thinking {
     Low,
     /// Nothing is said about it, because the model could refuse that.
     Unknown,
-}
-
-impl Thinking {
-    fn effort(self) -> Option<&'static str> {
-        match self {
-            Thinking::Off => Some("none"),
-            Thinking::Low => Some("low"),
-            Thinking::Never | Thinking::Unknown => None,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,7 +131,12 @@ pub enum Fault {
     ModelGone,
     /// The account or the country may not do this.
     NotAllowed,
-    /// Something about this one request.
+    /// The model does not know a field that it could do without, and did nothing. Once more with
+    /// [`Ask::is_bare`].
+    FieldRefused,
+    /// This one request is too long or too dear. Others are not.
+    TooLarge,
+    /// Something else about this one request.
     Other,
 }
 
@@ -152,6 +169,19 @@ impl Format {
         match self {
             Format::Anthropic => &[("anthropic-version", "2026-10-21")],
             _ => &[],
+        }
+    }
+
+    /// The most that a request can cost, from the prices of the list. This is what is reserved.
+    /// The answer costs as much, too, when the provider does not say what applied.
+    pub fn highest(self, prices: &Prices) -> Prices {
+        match self {
+            Format::OpenAi | Format::Own => *prices,
+            // A workspace can keep its requests in one country, which costs a tenth more.
+            Format::Anthropic => prices.map(|price| price.saturating_add(price.div_ceil(10))),
+            // The list has the price of one provider, sometimes of a slow one for half. The usual ones for
+            // the same model must fit too.
+            Format::OpenRouter => prices.map(|price| price.saturating_mul(2)),
         }
     }
 
@@ -202,7 +232,7 @@ impl Format {
 
     /// Reads an answer with any other status. What the provider names decides first, then the status.
     pub fn error(self, status: u16, body: &[u8]) -> Fault {
-        let body: Value = serde_json::from_slice(body).unwrap_or_default();
+        let body = strict(body).unwrap_or_default();
         let named = match self {
             Format::OpenAi => responses::fault(status, &body),
             Format::Anthropic => messages::fault(status, &body),
@@ -214,6 +244,7 @@ impl Format {
             402 => Fault::NoMoney { until: None },
             404 => Fault::ModelGone,
             408 => Fault::Unknown,
+            413 => Fault::TooLarge,
             429 => Fault::Busy,
             400..=499 => Fault::Other,
             _ => Fault::Unknown,
@@ -266,10 +297,20 @@ fn maybe_tokens(value: &Value, path: &str) -> Option<u64> {
     }
 }
 
+/// A length from a list, in tokens.
+fn length(value: &Value, path: &str) -> Option<u64> {
+    tokens(value, path).filter(|length| *length > 0)
+}
+
 /// Checks a use whose cost is not known yet, and adds it. `None` when the use cannot be right: no answer
-/// comes from nothing, and what the cache has is a part of the input.
-fn checked(used: Use, prices: Option<&Prices>) -> Option<Use> {
-    let is_right = used.input > 0 && used.output > 0 && used.cached + used.written <= used.input;
+/// comes from nothing, what the cache has is a part of the input, the thinking is one of the output, and
+/// the `total` of the provider is not more than both.
+fn checked(used: Use, thinking: u64, total: u64, prices: Option<&Prices>) -> Option<Use> {
+    let is_right = used.input > 0
+        && used.output > 0
+        && used.cached + used.written <= used.input
+        && thinking <= used.output
+        && total <= used.input + used.output;
     let cost = match (used.cost, prices) {
         (None, Some(prices)) => Some(prices.cost(&used)?),
         (cost, _) => cost,
@@ -287,6 +328,9 @@ fn listed(id: Option<&str>, name: Option<&str>) -> Option<Model> {
             .unwrap_or_else(|| id.into()),
         prices: None,
         thinking: Thinking::Unknown,
+        longest_input: None,
+        longest_answer: None,
+        answer_limit: "max_tokens",
     })
 }
 

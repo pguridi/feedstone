@@ -51,14 +51,125 @@ fn reads_the_answers_of_all_three() {
 fn the_cache_is_counted_once() {
     for format in KNOWN {
         let mut body = body_of(format, "complete");
+        let mut expected = USE;
         if format == Format::OpenRouter {
             assert_eq!(read(format, &body).used.unwrap().cost, Some(172_500));
+            // Nobody says which provider it was, so it costs as much as was allowed.
             body["usage"]["cost"] = Value::Null;
+            expected.cost = Some(2 * COST);
         }
-        assert_eq!(read(format, &body).used, Some(USE), "{format:?}");
+        assert_eq!(read(format, &body).used, Some(expected), "{format:?}");
     }
     let own = read(Format::Own, &body_of(Format::Own, "complete")).used;
     assert_eq!(own, Some(Use { cost: None, ..USE }));
+}
+
+/// https://developers.openai.com/api/docs/guides/fast-mode: twice the price, as a project can set it.
+#[test]
+fn another_tier_has_no_cost_of_ours() {
+    let mut body = body_of(Format::OpenAi, "complete");
+    for tier in [
+        json!("priority"),
+        json!("flex"),
+        json!("new"),
+        json!(1),
+        Value::Null,
+    ] {
+        body["service_tier"] = tier.clone();
+        assert_eq!(read(Format::OpenAi, &body).used, None, "{tier}");
+        // The tokens are right, and without a price they are all that counts.
+        let used = Format::OpenAi
+            .answer(body.to_string().as_bytes(), None)
+            .used;
+        assert_eq!(used, Some(Use { cost: None, ..USE }));
+    }
+    for (field, value) in [
+        ("service_tier", json!("priority")),
+        ("service_tier", json!("new")),
+        ("speed", json!("fast")),
+        ("speed", json!(2)),
+        (
+            "cache_creation",
+            json!({"ephemeral_1h_input_tokens": 500, "ephemeral_5m_input_tokens": 0}),
+        ),
+        ("cache_creation", json!({"ephemeral_1h_input_tokens": "a"})),
+    ] {
+        let mut body = body_of(Format::Anthropic, "complete");
+        body["usage"][field] = value.clone();
+        assert_eq!(read(Format::Anthropic, &body).used, None, "{field} {value}");
+    }
+}
+
+/// https://platform.claude.com/docs/en/manage-claude/data-residency
+#[test]
+fn a_place_that_is_not_global_costs_a_tenth_more() {
+    let cost = |place: Value| {
+        let mut body = body_of(Format::Anthropic, "complete");
+        body["usage"]["inference_geo"] = place;
+        read(Format::Anthropic, &body).used.unwrap().cost.unwrap()
+    };
+    assert_eq!(cost(json!("global")), COST);
+    for place in [json!("us"), json!("new"), json!(5), Value::Null] {
+        assert_eq!(cost(place), COST / 10 * 11);
+    }
+    let odd = Prices {
+        input: 1,
+        cached: 10,
+        written: 11,
+        output: u64::MAX,
+        request: 0,
+    };
+    let highest = Prices {
+        input: 2,
+        cached: 11,
+        written: 13,
+        output: u64::MAX,
+        request: 0,
+    };
+    assert_eq!(Format::Anthropic.highest(&odd), highest);
+    assert_eq!(Format::OpenAi.highest(&odd), odd);
+}
+
+#[test]
+fn numbers_that_contradict_each_other_are_unknown() {
+    for (format, field) in [
+        (
+            Format::OpenAi,
+            "/usage/output_tokens_details/reasoning_tokens",
+        ),
+        (Format::OpenAi, "/usage/total_tokens"),
+        (
+            Format::Anthropic,
+            "/usage/output_tokens_details/thinking_tokens",
+        ),
+        (
+            Format::OpenRouter,
+            "/usage/completion_tokens_details/reasoning_tokens",
+        ),
+        (Format::OpenRouter, "/usage/total_tokens"),
+        (Format::Own, "/usage/total_tokens"),
+    ] {
+        for value in [json!(5_000), json!(-1), json!("a")] {
+            let mut body = body_of(format, "complete");
+            *body.pointer_mut(field).unwrap() = value.clone();
+            assert_eq!(read(format, &body).used, None, "{format:?} {field} {value}");
+        }
+    }
+}
+
+/// The text was the reason, so a day later it would happen again.
+#[test]
+fn a_refusal_by_a_rule_of_openai_inside_a_success() {
+    for code in [
+        "misalignment_policy_violation",
+        "bio_policy",
+        "cyber_policy",
+        "invalid_prompt",
+    ] {
+        let mut body = body_of(Format::OpenAi, "failed");
+        body["error"]["code"] = json!(code);
+        assert_eq!(read(Format::OpenAi, &body).came, Came::Refused, "{code}");
+    }
 }
 
 #[test]
@@ -209,9 +320,9 @@ fn a_cost_that_cannot_be_right_is_unknown_and_not_nothing() {
     };
     assert_eq!(cost(json!(0.0000000001), false), Some(Some(1)));
     // Free, though the list has a price: the price of the list counts.
-    assert_eq!(cost(json!(0), false), Some(Some(COST)));
+    assert_eq!(cost(json!(0), false), Some(Some(2 * COST)));
     // With a key of the user at the provider, only the fee stands there.
-    assert_eq!(cost(json!(0.00000001), true), Some(Some(COST)));
+    assert_eq!(cost(json!(0.00000001), true), Some(Some(2 * COST)));
     for bad in [
         json!(-0.1),
         json!("0.1"),
@@ -351,7 +462,13 @@ fn meaning(format: Format, name: &str) -> Fault {
         (Format::OpenRouter, "openrouter_key_limit" | "openrouter_guardrail_budget") => {
             Fault::NoMoney { until }
         }
-        (_, "openrouter_credits" | "openrouter_workspace_budget" | "payment_required")
+        (
+            _,
+            "billing_not_active"
+            | "openrouter_credits"
+            | "openrouter_workspace_budget"
+            | "payment_required",
+        )
         | (
             _,
             "credit_balance_exhausted"
@@ -374,13 +491,27 @@ fn meaning(format: Format, name: &str) -> Fault {
         ) => Fault::Unknown,
         (_, "model_not_found" | "not_found_error" | "not_found") => Fault::ModelGone,
         (_, "wrong key" | "authentication_error" | "authentication") => Fault::KeyRefused,
-        (_, "country" | "permission_error" | "organization_on_hold")
+        (_, "country" | "tier not allowed" | "permission_error" | "organization_on_hold")
         | (_, "subscription_sharing_user_not_eligible" | "subscription_sharing_invalid_user")
         | (_, "chatpass_v2_scope_not_authorized" | "chatpass_v2_invalid_authorization_context") => {
             Fault::NotAllowed
         }
-        (_, "refusal" | "content_policy_violation") => Fault::Refused,
+        (
+            _,
+            "refusal"
+            | "content_policy_violation"
+            | "misalignment_policy_violation"
+            | "cyber_policy",
+        ) => Fault::Refused,
         (_, "max_tokens_exceeded") => Fault::Cut,
+        (_, "unsupported_parameter") => Fault::FieldRefused,
+        (
+            _,
+            "context_length_exceeded"
+            | "payload_too_large"
+            | "request_too_large"
+            | "weight_exceeds_budget",
+        ) => Fault::TooLarge,
         (_, "invalid_prompt" | "too complex" | "flagged" | "region") => Fault::Other,
         _ => panic!("no meaning for {name}"),
     }
@@ -444,7 +575,7 @@ fn an_error_without_a_readable_body_goes_by_its_status() {
                 (402, Fault::NoMoney { until: None }),
                 (404, Fault::ModelGone),
                 (408, Fault::Unknown),
-                (413, Fault::Other),
+                (413, Fault::TooLarge),
                 (429, Fault::Busy),
                 (500, Fault::Unknown),
                 (529, Fault::Unknown),
@@ -458,6 +589,39 @@ fn an_error_without_a_readable_body_goes_by_its_status() {
             }
         }
     }
+}
+
+#[test]
+fn only_a_field_that_we_can_leave_out_is_worth_a_second_try() {
+    let error = |status, code: &str, param: Value| {
+        let body = json!({"error": {"code": code, "param": param}}).to_string();
+        Format::OpenAi.error(status, body.as_bytes())
+    };
+    for code in ["unsupported_parameter", "unsupported_value"] {
+        for param in [
+            json!("reasoning.effort"),
+            json!("prompt_cache_options"),
+            json!("input[0].content[0].prompt_cache_breakpoint"),
+            json!("service_tier"),
+            Value::Null,
+        ] {
+            assert_eq!(error(400, code, param), Fault::FieldRefused);
+        }
+        for param in ["text.format", "max_output_tokens", "input"] {
+            assert_eq!(error(400, code, json!(param)), Fault::Other);
+        }
+        // Something may have been done.
+        assert_eq!(error(500, code, json!("reasoning")), Fault::Unknown);
+    }
+}
+
+/// The names of `serde_json` for a part that is not read are fields like any other.
+#[test]
+fn an_error_with_a_field_twice_goes_by_its_status() {
+    let body = br#"{"error":{"code":"slow_down","code":"credit_balance_exhausted"}}"#;
+    assert_eq!(Format::OpenAi.error(429, body), Fault::Busy);
+    let body = br#"{"error":{"$serde_json::private::RawValue":"{\"code\":\"credit_balance_exhausted\"}"}}"#;
+    assert_eq!(Format::OpenAi.error(429, body), Fault::Busy);
 }
 
 fn models(format: Format, name: &str) -> Vec<Model> {
@@ -511,6 +675,89 @@ fn the_lists_of_models_say_who_can_stop_thinking() {
     assert_eq!(
         short(Format::Own, "models")[0],
         ("openai/gpt-6-luna".into(), Unknown)
+    );
+}
+
+#[test]
+fn a_model_that_nobody_knows_is_listed_asked_and_read() {
+    for (format, entry) in [
+        (Format::OpenAi, json!({"id": "omega-1", "object": "model"})),
+        (Format::Anthropic, json!({"id": "omega-1", "type": "model"})),
+        (
+            Format::OpenRouter,
+            json!({"id": "omega-1", "supported_parameters": ["max_tokens", "structured_outputs"]}),
+        ),
+        (Format::Own, json!({"id": "omega-1"})),
+    ] {
+        let list = json!({"data": [entry]}).to_string();
+        let models = format.models(list.as_bytes()).unwrap();
+        assert_eq!(models.len(), 1, "{format:?}");
+        assert_eq!((models[0].id.as_str(), models[0].prices), ("omega-1", None));
+        assert_eq!(models[0].thinking, Thinking::Unknown);
+        let mut body = body_of(format, "complete");
+        body["usage"]["cost"] = Value::Null;
+        let answer = format.answer(body.to_string().as_bytes(), models[0].prices.as_ref());
+        assert_eq!(answer.used, Some(Use { cost: None, ..USE }));
+        assert_eq!(answer.came, Came::Complete(TEXT.into()));
+    }
+}
+
+#[test]
+fn a_list_says_how_long_a_request_can_be() {
+    let long = |format| -> Vec<_> {
+        let models = models(format, "models").into_iter();
+        models
+            .map(|m| (m.longest_input, m.longest_answer, m.answer_limit))
+            .collect()
+    };
+    let claude = (Some(1_000_000), Some(128_000), "max_tokens");
+    let unknown = (None, None, "max_tokens");
+    assert_eq!(long(Format::Anthropic), [claude, claude, unknown]);
+    assert_eq!(long(Format::OpenAi), [unknown; 3]);
+    let expected = [
+        (Some(1_050_000), Some(128_000), "max_tokens"),
+        (None, None, "max_completion_tokens"),
+        unknown,
+        (Some(8_000), Some(4_096), "max_tokens"),
+    ];
+    assert_eq!(long(Format::OpenRouter), expected);
+    // Nothing, as the example of Anthropic has it, is not a length.
+    for odd in [json!(0), json!(-1), json!("5"), Value::Null] {
+        let list = json!({"data": [{"id": "a", "max_input_tokens": odd, "max_tokens": odd}]});
+        let model = &Format::Anthropic
+            .models(list.to_string().as_bytes())
+            .unwrap()[0];
+        assert_eq!((model.longest_input, model.longest_answer), (None, None));
+    }
+}
+
+#[test]
+fn a_model_that_must_think_and_has_no_low_is_not_asked_for_it() {
+    let mut body = body_of(Format::OpenRouter, "models");
+    body["data"][1]["reasoning"]["supported_efforts"] = json!(["max", "high"]);
+    let list = Format::OpenRouter
+        .models(body.to_string().as_bytes())
+        .unwrap();
+    assert_eq!(list[1].thinking, Thinking::Unknown);
+}
+
+#[test]
+fn thinking_can_cost_more_and_a_far_step_does_not_count() {
+    let mut body = body_of(Format::OpenRouter, "models");
+    let pricing = &mut body["data"][0]["pricing"];
+    pricing["internal_reasoning"] = json!("0.000003");
+    pricing["overrides"] =
+        json!([{"min_unit_index": 200_000, "prompt": "0.5", "completion": "0.5"}]);
+    let list = Format::OpenRouter
+        .models(body.to_string().as_bytes())
+        .unwrap();
+    let luna = prices::of("gpt-6-luna").unwrap();
+    assert_eq!(
+        list[0].prices,
+        Some(Prices {
+            output: 3_000_000_000,
+            ..luna
+        })
     );
 }
 
@@ -581,7 +828,10 @@ fn a_price_that_cannot_be_read_is_no_price() {
 
 #[test]
 fn a_model_named_with_direction_marks() {
-    let entry = |id: &str, name: &str| json!({"id": id, "name": name});
+    let entry = |id: &str, name: &str| {
+        let parameters = ["max_tokens", "structured_outputs"];
+        json!({"id": id, "name": name, "supported_parameters": parameters})
+    };
     let long = "a".repeat(201);
     let mut list = vec![
         entry("good", "Go\u{202e}od\u{0}\n one\u{200b}"),

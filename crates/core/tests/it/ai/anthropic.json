@@ -31,7 +31,8 @@
     "output_tokens_details": {
      "thinking_tokens": 0
     },
-    "service_tier": "standard"
+    "service_tier": "standard",
+    "speed": "standard"
    }
   }
  },
@@ -66,7 +67,8 @@
     "output_tokens_details": {
      "thinking_tokens": 0
     },
-    "service_tier": "standard"
+    "service_tier": "standard",
+    "speed": "standard"
    }
   }
  },
@@ -101,7 +103,8 @@
     "output_tokens_details": {
      "thinking_tokens": 0
     },
-    "service_tier": "standard"
+    "service_tier": "standard",
+    "speed": "standard"
    }
   }
  },
@@ -134,7 +137,8 @@
     "output_tokens_details": {
      "thinking_tokens": 0
     },
-    "service_tier": "standard"
+    "service_tier": "standard",
+    "speed": "standard"
    }
   }
  },
@@ -169,7 +173,8 @@
     "output_tokens_details": {
      "thinking_tokens": 0
     },
-    "service_tier": "standard"
+    "service_tier": "standard",
+    "speed": "standard"
    }
   }
  },
@@ -195,6 +200,8 @@
      "id": "claude-sonnet-5-6",
      "display_name": "Claude Sonnet 5.6",
      "lifecycle": "active",
+     "max_input_tokens": 1000000,
+     "max_tokens": 128000,
      "capabilities": {
       "effort": {
        "supported": true,
@@ -223,6 +230,8 @@
      "id": "claude-haiku-5-5",
      "display_name": "Claude Haiku 5.5",
      "lifecycle": "active",
+     "max_input_tokens": 1000000,
+     "max_tokens": 128000,
      "capabilities": {
       "effort": {
        "supported": true,
@@ -239,6 +248,60 @@
         "adaptive": {
          "supported": true
         },
+        "disabled": {
+         "supported": true
+        }
+       }
+      }
+     }
+    },
+    {
+     "type": "model",
+     "id": "claude-retired",
+     "display_name": "Retired",
+     "lifecycle": "retired",
+     "max_input_tokens": 1000000,
+     "max_tokens": 128000,
+     "capabilities": {
+      "effort": {
+       "supported": true,
+       "low": {
+        "supported": true
+       }
+      },
+      "structured_outputs": {
+       "supported": true
+      },
+      "thinking": {
+       "supported": true,
+       "types": {
+        "disabled": {
+         "supported": true
+        }
+       }
+      }
+     }
+    },
+    {
+     "type": "model",
+     "id": "claude-without-schema",
+     "display_name": "Without a schema",
+     "lifecycle": "active",
+     "max_input_tokens": 1000000,
+     "max_tokens": 128000,
+     "capabilities": {
+      "effort": {
+       "supported": true,
+       "low": {
+        "supported": true
+       }
+      },
+      "structured_outputs": {
+       "supported": false
+      },
+      "thinking": {
+       "supported": true,
+       "types": {
         "disabled": {
          "supported": true
         }
@@ -413,6 +476,18 @@
     "type": "error",
     "error": {
      "type": "not_found_error",
+     "message": "made up"
+    },
+    "request_id": "req_made_up"
+   }
+  },
+  "request_too_large": {
+   "page": "https://platform.claude.com/docs/en/api/errors",
+   "status": 413,
+   "body": {
+    "type": "error",
+    "error": {
+     "type": "request_too_large",
      "message": "made up"
     },
     "request_id": "req_made_up"

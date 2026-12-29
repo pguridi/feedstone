@@ -10,6 +10,7 @@
    "error": null,
    "incomplete_details": null,
    "model": "gpt-6-luna",
+   "service_tier": "default",
    "output": [
     {
      "type": "reasoning",
@@ -57,6 +58,7 @@
     "reason": "max_output_tokens"
    },
    "model": "gpt-6-luna",
+   "service_tier": "default",
    "output": [
     {
      "type": "reasoning",
@@ -104,6 +106,7 @@
     "reason": "content_filter"
    },
    "model": "gpt-6-luna",
+   "service_tier": "default",
    "output": [
     {
      "type": "reasoning",
@@ -149,6 +152,7 @@
    "error": null,
    "incomplete_details": null,
    "model": "gpt-6-luna",
+   "service_tier": "default",
    "output": [
     {
      "type": "reasoning",
@@ -195,6 +199,7 @@
    },
    "incomplete_details": null,
    "model": "gpt-6-luna",
+   "service_tier": "default",
    "output": [],
    "usage": null
   }
@@ -308,6 +313,78 @@
      "type": "insufficient_quota",
      "param": null,
      "code": "organization_usage_limit_exceeded"
+    }
+   }
+  },
+  "billing_not_active": {
+   "page": "https://developers.openai.com/api/docs/guides/error-codes",
+   "status": 429,
+   "body": {
+    "error": {
+     "message": "made up",
+     "type": "billing_error",
+     "param": null,
+     "code": "billing_not_active"
+    }
+   }
+  },
+  "misalignment_policy_violation": {
+   "page": "https://developers.openai.com/api/docs/guides/safety-checks/misalignment-monitoring",
+   "status": 403,
+   "body": {
+    "error": {
+     "message": "made up",
+     "type": "invalid_request_error",
+     "param": null,
+     "code": "misalignment_policy_violation"
+    }
+   }
+  },
+  "cyber_policy": {
+   "page": "https://developers.openai.com/api/docs/guides/safety-checks/cybersecurity",
+   "status": 400,
+   "body": {
+    "error": {
+     "message": "made up",
+     "type": "invalid_request_error",
+     "param": null,
+     "code": "cyber_policy"
+    }
+   }
+  },
+  "tier not allowed": {
+   "page": "https://developers.openai.com/api/docs/guides/error-codes",
+   "status": 400,
+   "body": {
+    "error": {
+     "message": "made up",
+     "type": "invalid_request_error",
+     "param": "service_tier",
+     "code": null
+    }
+   }
+  },
+  "unsupported_parameter": {
+   "page": "https://developers.openai.com/api/docs/guides/error-codes",
+   "status": 400,
+   "body": {
+    "error": {
+     "message": "made up",
+     "type": "invalid_request_error",
+     "param": "reasoning.effort",
+     "code": "unsupported_parameter"
+    }
+   }
+  },
+  "context_length_exceeded": {
+   "page": "https://developers.openai.com/api/docs/guides/error-codes",
+   "status": 400,
+   "body": {
+    "error": {
+     "message": "made up",
+     "type": "invalid_request_error",
+     "param": null,
+     "code": "context_length_exceeded"
     }
    }
   },

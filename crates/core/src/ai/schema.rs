@@ -24,6 +24,7 @@ const MAX_TEXT: usize = MAX_VALUE / 4;
 #[derive(Clone, Debug)]
 pub enum Schema {
     Object(Vec<(&'static str, Schema)>),
+    /// What comes twice counts once.
     List {
         of: Box<Schema>,
         max: usize,
@@ -80,7 +81,10 @@ impl Schema {
             }
             (Schema::List { of, max }, Value::Array(list)) if list.len() <= *max => {
                 let fitting = list.into_iter().map(|value| of.fitting(value));
-                fitting.collect::<Option<_>>().map(Value::Array)
+                let mut fitting = fitting.collect::<Option<Vec<_>>>()?;
+                let mut seen = HashSet::new();
+                fitting.retain(|value| seen.insert(value.to_string()));
+                Some(Value::Array(fitting))
             }
             (Schema::OneOf(values), Value::String(given)) => {
                 let given = given.to_lowercase();

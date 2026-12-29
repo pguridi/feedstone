@@ -3,8 +3,8 @@
 use serde_json::{Value, json};
 
 use super::{
-    Ask, Came, Fault, Format, Model, Thinking, checked, complete, has, listed, maybe_tokens,
-    named_schema, quoted, rules_of, text_at, tokens,
+    Ask, Came, Fault, Format, Model, Thinking, checked, complete, has, length, listed,
+    maybe_tokens, named_schema, quoted, rules_of, text_at, tokens,
 };
 use crate::ai::Use;
 use crate::ai::prices::{MOST_INPUT, Prices, billionths, dollars};
@@ -18,16 +18,17 @@ pub(super) fn request(ask: &Ask, format: Format) -> Value {
     }
     let mut body = json!({
         "model": ask.model.id,
-        "max_tokens": ask.max_answer,
         "messages": [
             {"role": "system", "content": rules},
             {"role": "user", "content": quoted(ask.text)},
         ],
         "response_format": {"type": "json_schema", "json_schema": named_schema(ask.schema)},
     });
+    body[ask.model.answer_limit] = ask.max_answer.into();
     if format == Format::OpenRouter {
         let mut provider = json!({"data_collection": "deny", "require_parameters": true});
-        if let Some(prices) = ask.model.prices {
+        if let Some(prices) = &ask.model.prices {
+            let prices = format.highest(prices);
             // For a million tokens, as we count them too.
             provider["max_price"] = json!({
                 "prompt": dollars(prices.input),
@@ -36,7 +37,7 @@ pub(super) fn request(ask: &Ask, format: Format) -> Value {
             });
         }
         body["provider"] = provider;
-        if let Some(effort) = ask.model.thinking.effort() {
+        if let Some(effort) = ask.effort() {
             body["reasoning"] = json!({"effort": effort});
         }
     }
@@ -59,7 +60,10 @@ pub(super) fn used(body: &Value, prices: Option<&Prices>, format: Format) -> Opt
         output: tokens(body, "/usage/completion_tokens")?,
         cost: cost.filter(|cost| *cost > 0 && is_whole),
     };
-    checked(used, prices)
+    let thinking = maybe_tokens(body, "/usage/completion_tokens_details/reasoning_tokens")?;
+    let total = maybe_tokens(body, "/usage/total_tokens")?;
+    let prices = prices.map(|prices| format.highest(prices));
+    checked(used, thinking, total, prices.as_ref())
 }
 
 pub(super) fn came(body: &Value) -> Came {
@@ -93,6 +97,7 @@ pub(super) fn came(body: &Value) -> Came {
 fn said(body: &Value) -> Option<Fault> {
     match text_at(body, "/error/metadata/error_type")? {
         "max_tokens_exceeded" => Some(Fault::Cut),
+        "context_length_exceeded" => Some(Fault::TooLarge),
         "refusal" | "content_policy_violation" => Some(Fault::Refused),
         _ => None,
     }
@@ -105,8 +110,16 @@ pub(super) fn own_model(entry: &Value) -> Option<Model> {
 
 pub(super) fn model(entry: &Value) -> Option<Model> {
     let prices = highest_prices(&entry["pricing"]);
-    let parameters = entry["supported_parameters"].as_array();
-    let takes_reasoning = parameters.is_some_and(|all| all.iter().any(|one| one == "reasoning"));
+    let parameters = entry["supported_parameters"].as_array()?;
+    let takes = |name: &&str| parameters.iter().any(|one| one == name);
+    if !takes(&"structured_outputs") {
+        return None;
+    }
+    // More providers know the older name. With neither, an answer would have no limit.
+    let answer_limit = ["max_tokens", "max_completion_tokens"]
+        .into_iter()
+        .find(takes)?;
+    let takes_reasoning = takes(&"reasoning");
     let is_mandatory = entry.pointer("/reasoning/mandatory") == Some(&Value::Bool(true));
     let efforts = entry.pointer("/reasoning/supported_efforts");
     let takes_low = match efforts.and_then(Value::as_array) {
@@ -123,6 +136,12 @@ pub(super) fn model(entry: &Value) -> Option<Model> {
     Some(Model {
         prices,
         thinking,
+        longest_input: ["/context_length", "/top_provider/context_length"]
+            .iter()
+            .filter_map(|path| length(entry, path))
+            .min(),
+        longest_answer: length(entry, "/top_provider/max_completion_tokens"),
+        answer_limit,
         ..own_model(entry)?
     })
 }
@@ -170,6 +189,10 @@ fn highest_prices(pricing: &Value) -> Option<Prices> {
 /// Only for OpenRouter: an own server has no codes that we know.
 pub(super) fn fault(status: u16, body: &Value) -> Option<Fault> {
     let until = text_at(body, "/error/metadata/resets_at").and_then(|time| time.parse().ok());
+    // It costs more than the account may have open at once, even alone.
+    if text_at(body, "/error/metadata/reason") == Some("weight_exceeds_budget") {
+        return Some(Fault::TooLarge);
+    }
     match text_at(body, "/error/metadata/limit_source") {
         Some("openrouter_in_flight_budget") => Some(Fault::Busy),
         Some(
