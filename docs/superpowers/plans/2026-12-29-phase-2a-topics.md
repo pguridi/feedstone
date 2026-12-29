@@ -2,391 +2,261 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** waits for the owner's approval, with the eight questions below. No code before that.
+**Status:** waits for the owner's approval, with the six questions below. No code before that. **To decide, read up to "Questions for the owner".** The rest is for whoever builds it.
 
-**To decide, read up to "Questions for the owner".** The rest is for whoever builds it.
+**Goal:** You choose topics, and Priority picks the day's articles from them and says why. No key, no cost, no download, and nothing leaves the computer.
 
-**Goal:** You choose topics, and Priority picks the day's articles by them and says why. No key, no cost, and no text leaves the computer.
+**Architecture:** An article has the topics of its feed. Those come from the catalogue or from you, and are looked up when picks are made: no labels are stored. A pure function in core lets important feeds and topics take turns.
 
-**Architecture:** A labeller in core gives each new article up to three topics: from the catalogue's knowledge of its feed and, once you downloaded it, from a small language model on your computer. A pure function in core ranks by those topics. Both are built so that the labels of your own AI (2b) take the place of the local ones without another change.
+**Tech Stack:** as today, with no new dependency.
 
-**Tech Stack:** as today. New in core, only from Task 5: `fastembed` 8 without its downloader, which brings `ort`, `tokenizers` and the C++ library ONNX Runtime.
-
-**Spec:** `docs/superpowers/specs/2026-12-27-feedstone-v1-design.md` sections 6 and 8 to 12, `docs/security.md`, `docs/taxonomy.md`, `docs/research/2026-12-27-phase-0-results.md`.
+**Spec:** `docs/superpowers/specs/2026-12-27-feedstone-v1-design.md` sections 6, 8, 9 and 11, `docs/security.md`, `docs/taxonomy.md`.
 
 ## The parts of phase 2
 
 | Part | What you get | Needs |
 |---|---|---|
-| **2a, your topics** | Choose topics. Priority is made from them, with reasons. Free and local | nothing |
-| **2b, your own AI labels** | A key or a local server, better topics and free tags, with a usage counter and a monthly cap | 2a |
-| **2c, what you like** | Interests in your own words, important keywords, thumbs up and down, "similar to what you liked" | 2a |
+| **2a, your topics** | Priority from the topics that you choose, with reasons | nothing |
+| **The local model** | Topics from the article itself, also for feeds that nobody described. Only if it measures well | 2a |
+| **2b, your own AI labels** | A key or a local server, better topics and free tags, a usage counter and a monthly cap | 2a |
+| **2c, what you like** | Interests in your own words, important keywords, thumbs, "similar to what you liked" | 2a, and the model for the last one |
 | **2d, summaries and digest** | A summary on request, and the daily briefing | 2b |
 
-**2a comes first** because it works for everybody, spends nothing and adds the smallest new attack surface. It also makes what the others need: the table of labels, the ranking, the reasons, and a set of articles that measures any labeller. With keys first, labels would arrive and nothing would use them.
+**2a comes first** because it works for everybody, spends nothing, and builds what the others need: your topics, the choice of the day and the reasons. 2b need not wait for the model.
 
-**2b.** Settings gets "AI": Anthropic, OpenAI, OpenRouter, or an address of your own for Ollama and LM Studio. The key goes into the Keychain and is locked to its address. Labelling is off until you turn it on, and that question shows an estimate for *your* number of articles, what is sent, and to whom. One article for each call, only title and excerpt. The counter and the cap come in the same part, because no automatic call may exist without them. Private feeds and feeds at home are never sent to a provider. The test set of 2a says whether a model is better than the free labels.
+**The local model.** It starts with a measurement, not with code: 360 real articles in three languages, of which the repository gets only title, link and topics. Two agents label them, and the owner labels 30 without seeing their answers. To pass, on 240 articles that were not used for tuning: 80% of the given topics are right, and 60% of the articles with a topic get it. No language may be below 70% right. It must reach this on feeds that the catalogue does not know, and be no worse than the catalogue on the others. `tract-onnx`, in Rust alone, is tried before the C++ library. Then come a download of 128 or 252 MB after a click, checked by length and SHA-256, and a labeller that loads the model when 100 articles wait or one has waited for 30 minutes. A marker names the articles of each group, so one that crashes the model is not tried again; three crashes in a row turn it off, with "Try again". Turning it off removes its labels, and the feed's topics count again. Download, hosting and C++ are asked then, with the numbers. Facts: `docs/research/2026-12-29-local-model-and-providers.md`.
 
-**2c.** Your interest text is compared on your computer with the vectors that 2a stores. "Similar to what you liked" was weak in phase 0 (39 to 44% with two examples), so it is measured first and left out if it stays weak. Its thumbs are facts about you: they never go to a provider.
+**2b.** Anthropic, OpenAI, OpenRouter, or an address of your own. Off until you turn it on, and that question shows an estimate for *your* articles, what is sent, and to whom. About $3 to 16 a month for 1,000 entries a day with the cheapest models. The key stays in the Keychain, locked to its address. One article for each call, only title and excerpt, without tools; the answer is checked against our list. Counter and cap come in the same part. Its plan also has to settle:
+- Labelling starts with new articles. Older ones only on request with their price, because the last 30 days cost as much as a month.
+- An article gets at most 2 paid labels, and each feed has a limit for a day. Otherwise a feed that edits its entries all the time uses up the cap.
+- Labels and "is done" are stored for each maker, so that the model and the AI do not hide each other's work.
+- Where the confidence of an AI label comes from.
+- Private feeds and feeds at home are never sent. `docs/security.md` does not say so today.
 
-**2d.** Summaries on request, then for each feed if you turn it on. The digest is the only call with several articles, so one article could distort it. It gets the strictest checks: only IDs that we sent come back as links. It comes last, because it costs most for each call and needs good topics to group by.
+**2c.** "Similar to what you liked" was weak in phase 0 (39 to 44%), so it is measured first. Thumbs are facts about you and never go to a provider.
+
+**2d.** The digest is the only call with several articles, so one could distort it: only IDs that we sent come back as links.
 
 ## What you see
-
-At first Priority works as today. Its empty text and Settings offer "Choose topics". The topics that you choose at the first run count too. Your followed feeds suggest topics, but nothing is chosen for you.
 
 ```
 Settings > Topics                          Home
 ┌───────────────────────────────────┐      ┌──────────────────────────────────────┐
-│ Your topics                       │      │ Priority   10 left                   │
-│ From your feeds: [+ Linux] [+ AI] │      │ Async closures, one year later       │
-│ ☑ Programming       all of it  ▾  │      │ Example Blog · 2 h · Rust            │
-│ ☐ Science                      ▴  │      │ Cómo funciona la nueva sonda         │
-│    ☑ Space   ☐ Physics   ...      │      │ Diario · 5 h · Space                 │
-│ ───────────────────────────────── │      │ Notes from our own server            │
-│ Recognise topics on this computer │      │ Ana · 1 h · Important feed           │
-│ For feeds that feedstone does not │      │ Show more                            │
-│ know. Articles stay here.         │      │ Everything else   newest first       │
-│ [ Download, 252 MB ]              │      │ ...                                  │
+│ Your topics                       │      │ Priority                             │
+│ From your feeds: [+ Linux] [+ AI] │      │ Notes from our own server            │
+│ ☑ Programming     12 feeds     ▾  │      │ Ana · 1 h · Important feed           │
+│ ☐ Science          3 feeds     ▴  │      │ Async closures, one year later       │
+│    ☑ Space         1 feed         │      │ Example Blog · 2 h · Programming     │
+│    ☐ Physics       none yet       │      │ Cómo funciona la nueva sonda         │
+│                                   │      │ Diario · 5 h · Space                 │
+│ 41 of your 60 feeds have a topic. │      │ Show more                            │
+│ [ Show the other 19 ]             │      │ Everything else                      │
 └───────────────────────────────────┘      └──────────────────────────────────────┘
+
+Feeds > menu of a feed:   Topic: Automatic (Rust)  >  opens the list, with "Automatic" and "None"
 ```
 
-- A topic of the first level includes all below it.
-- The reason is the topic that matched, in your language. The reader shows the topics of the article beside its tags.
-- While it downloads: "84 of 252 MB" and "Cancel". Afterwards: a switch, and "Turning it off deletes the model".
-- Without topics and important feeds, Home stays as it is today.
+- A topic of the first level includes all below it. The reason names the topic that you chose.
+- A chosen topic without feeds says so, and leads to its feeds in Discover.
+- The topics that you choose at the first run are kept. Others are only suggested from your feeds.
+- Priority stays sorted by date. The rule decides only what gets in.
+- The reader shows the topics of the feed beside the tags of the article.
+- **Without chosen topics, Home is exactly as today.**
+
+**The limit of 2a:** all articles of a feed have the same topics. A piece about cooking in a programming blog counts as programming.
+
+### Feeds that the catalogue does not know
+
+It has 588 feeds, and yours may be others. Without a topic, a feed needs to be important to get into Priority.
+
+*Recommended:* you give a feed a topic in its menu. It is one choice for each feed, and it also corrects the catalogue.
+
+*Not recommended:* publisher tags that match the name of a topic. It needs no work, but breaks the decision that they never set a topic: every feed could then write itself into your topics.
+
+## How the ten are chosen
+
+One rule, without points or weights:
+
+> Important feeds and your topics take turns, and so do the topics among each other. A feed gets its second place only after the others had their first. The last 24 hours go first, and then the feed that posts least.
+
+In full: while both have candidates, the next place goes to the side with fewer places, and important feeds go first when equal. On the side of the topics, it goes to the chosen topic with the fewest places. Within that: the feed with the fewest places, then articles of the last 24 hours, then the feed with the fewest candidates, then the newest, then the ID. When one side has nothing left, the other goes on.
+
+- **Candidates** are not done, not old, never picked before, from the last 3 days, and have a chosen topic or an important feed. When these run out, older ones of important feeds follow, as today.
+- **An article stands for one topic:** the first of its feed's topics that you chose, or whose first level you chose.
+- **A story in several feeds** has the topics of the feed whose article is shown, or of the oldest other one if that has none. So whoever joins a story cannot take its topics away.
+- **Its date** is the earlier of "published" and "first seen" of the oldest article of the story.
+- **What the day already has** counts for the turns. "Show more" counts from zero.
+
+### Ten mornings
+
+A throwaway script with real feeds of the catalogue (their topics and how often they post) and invented articles: 20 runs of 11 mornings for each row, 70% of the picks finished each day. "Points" is the first draft of this plan: 0.6 for important, 0.5 for a topic, up to 0.3 for new, 3 places for each feed. "Turns" is the rule above. The numbers are averages for the ten places. They show the direction, not your library.
+
+| Feeds and choices | Important: points → turns | Different feeds | From feeds that post many times a day |
+|---|---|---|---|
+| 230, 4 topics, 4 important | 5.1 → 4.5 | 6.3 → 7.9 | 81% → 29% |
+| 230, 4 topics and News, none important | 0 → 0 | 8.8 → 10 | 93% → 2% |
+| 230, all topics, 7 important | 8.7 → 4.8 | 5.2 → 9.4 | 70% → 23% |
+| 230, 1 topic, 30 important outside it | **10 → 5.0** | 7.3 → 10 | 96% → 1% |
+| 230, 4 topics, 4 important, one feed posts 80 a day | 5.4 → 4.8 | 6.1 → 7.7 | 83% → 33% |
+| 30, 2 topics, 2 important | 3.6 → 3.6 | 3.9 → 4.3 | 61% → 56% |
+| 30, 2 topics, 15 important | 9.8 → 7.2 | 5.4 → 8.0 | 68% → 35% |
+| 30, all topics, none important | 0 → 0 | 6.7 → 10 | 95% → 32% |
+| 3, a newspaper, a blog and a podcast, all chosen | 0 → 0 | 1.5 → 1.4 | 95% → 95% |
+| 3, the newspaper important, the blog chosen | 8.5 → 8.4 | 1.8 → 1.8 | 85% → 84% |
+
+- With points, important feeds took all ten places in the fourth row. With turns each side has half, as long as it has articles.
+- The feed with 80 posts a day got 1.1 places with points and none with turns.
+- With 3 feeds no rule helps: the newspaper fills what the others leave. Nothing else is there.
+- Without "posts least", 54 to 84% came from the loudest feeds in the rows with 30 and 230 feeds. That is why it is in.
+- **The price:** with News chosen, the news of the last hour rarely gets in. Whoever wants it marks that newspaper as important.
+
+### When the ten are chosen
+
+Today the set fills up at the first open and is closed when the first refresh ends. With topics there are always ten candidates from the days before, so the morning's news would find no place. Chosen after the refresh, 51 to 68% of the new picks came in since the evening, in the rows with 30 and 230 feeds.
+
+So the set may change **once**, when the first refresh of the day ends. What is left from earlier days stays, and so does what you opened, saved or finished. If you pressed "Show more" before, nothing changes. If the refresh ended before you opened Home, the first open already chooses from everything, and nothing changes later. Offline, the set stays as it is.
 
 ## Where the design and today's code differ
 
 | The design says | Today | This plan |
 |---|---|---|
-| The model is on by default and downloaded once | Nothing would tell the user about 252 MB | One button that names the size. After that it is on (question 2) |
-| Without a key, topics come from similarity to the definitions | The catalogue came later: 588 feeds with topics that somebody chose after reading them | The catalogue counts too, and works without a model (question 4) |
-| 12 topics were tested in phase 0 | The list has 129, many close to each other | The phase 0 numbers do not carry over. Task 1 measures again before anything is built on it |
-| In phase 1, keywords can be important | Not built, and neither are thumbs | Both in 2c |
-| The daily set closes when the first refresh ends | New articles have no topics at that moment | Closing waits for the labeller, at most 60 seconds |
-| Picks are never taken back | At the first open the set may fill up with what is there | Stays. Before the refresh, only articles with a matching label or an important feed enter |
-| Topics that are chosen at the first run | Only their feeds are followed; the topics are forgotten | They are stored as your topics |
-| A few topics have only one feed; look again before the first label is stored (`taxonomy.md`) | 16 topics have at most one feed. The 5 without any are first-level, and have feeds below them | Task 1 looks at them. Expected: keep all, because a topic can still be retired later |
-| Private feeds are secrets in logs and exports | No rule about AI | 2a sends nothing. 2b never sends them, and adds that to `docs/security.md` |
-
-## Facts
-
-Looked up on 2026-12-29. "Not verified" says what is open.
-
-**The model:** multilingual MiniLM, as decided.
-
-| | |
-|---|---|
-| Licence, languages | Apache-2.0. 50 languages, among them English, Spanish and Portuguese ([model card](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2)) |
-| Input, output | At most 128 tokens; 384 numbers |
-| File of phase 0 | [Qdrant's copy](https://huggingface.co/Qdrant/paraphrase-multilingual-MiniLM-L12-v2-onnx-Q), revision `faf4aa42`: model 235.1 MB, SHA-256 `634d0f66…e659a99`; tokenizer 17.1 MB, `fa685fc1…46ded00`. Together **252 MB** |
-| Smaller file | The makers' own 8-bit version, revision `e8f8c211`: model 118.4 MB, `783fea82…22d375a672`; tokenizer 9.1 MB. Together **128 MB**. Its quality here is not measured |
-| Speed and memory, phase 0, M4 | 214 short texts a second, 0.4 s to load, 796 MB at the peak. So 1,000 articles a day are about 5 seconds of work |
-
-**The code that runs it**
-
-- `fastembed` 8.1.2 (Apache-2.0) can load a model from bytes and be built without its own downloader. It needs exactly `ort` 2.0.0-rc.15 (MIT or Apache-2.0), a release candidate. `tokenizers` is Apache-2.0, ONNX Runtime [MIT](https://github.com/microsoft/onnxruntime/blob/main/LICENSE).
-- `ort` loads a finished ONNX Runtime from `cdn.pyke.io` **while building**, and checks it against a SHA-256 in the crate (read in the source of `ort-sys`). For Apple Silicon it is 9.7 MB packed. `cargo deny` does not see this file.
-- There is none for Intel Macs. v1 is for Apple Silicon first; an Intel version would need its own build.
-- `tract-onnx` 0.23 (MIT or Apache-2.0) runs such models in Rust alone. Whether it can run this one, and how fast, is not verified. Task 1 tries it.
-
-**How the model reaches you.** Inside the app, every update would carry it again, and each push to `develop` makes one. So it is a separate download, only after a click, with length and SHA-256 fixed in the code. As a file of a release in our own repository, only GitHub learns of it, which the updates ask anyway. GitHub allows [files under 2 GiB, without a limit on traffic](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases).
-
-**Providers, for 2b.** Prices in dollars for a million tokens.
-
-| | Cheapest current model | Input / cached / output | Structured output | Your text |
-|---|---|---|---|---|
-| Anthropic | `claude-haiku-5-5` | [0.10 / 0.01 / 0.50](https://platform.claude.com/docs/en/about-claude/pricing) | [`output_config.format`](https://platform.claude.com/docs/en/build-with-claude/structured-outputs). Lengths and most counts are not enforced | [Not kept by default, not for training](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention) |
-| OpenAI | `gpt-6-luna` | [0.10 / 0.01 / 0.50](https://developers.openai.com/api/docs/models/gpt-6-luna) | [`text.format`, strict](https://developers.openai.com/api/docs/guides/structured-outputs), up to 1,000 enum values | [Logs up to 30 days, not for training](https://developers.openai.com/api/docs/guides/your-data). `store: false` is needed |
-| OpenRouter | many | [The provider's price, plus 5.5% when buying credit](https://openrouter.ai/docs/faq) | [`response_format`](https://openrouter.ai/docs/guides/features/structured-outputs), with `require_parameters` | Some providers may train on it, [unless `data_collection` is `deny`](https://openrouter.ai/docs/guides/routing/provider-selection). We always send that |
-| Ollama, LM Studio | your own | 0 | `response_format` with a schema ([Ollama](https://github.com/ollama/ollama/blob/main/docs/capabilities/structured-outputs.mdx), [LM Studio](https://lmstudio.ai/docs/developer/openai-compat/structured-output)) | Stays where the server is |
-
-Both cheap models think before they answer unless told not to, and that is billed as output: `thinking: disabled` and `effort: none`. OpenRouter puts the [cost into each answer](https://openrouter.ai/docs/guides/administration/usage-accounting).
-
-**Not verified:** how large ONNX Runtime makes the app and which macOS it needs; whether GitHub serves a release file in parts; the licences of all crates that `fastembed` brings (`cargo deny` runs in Task 1); whether each provider takes our list of 129 topics as a schema; how small local models follow a schema; the quality of any provider's labels. Nothing was called with a key.
-
-## With and without AI, and what it costs
-
-| | Topics come from | Reasons |
-|---|---|---|
-| Nothing turned on | Important feeds, and the catalogue for the feeds it knows | yes |
-| With the local model (2a) | also the article itself, for every feed | yes |
-| With a key (2b) | your AI, which also adds free tags | the same, from our code |
-
-**2a costs nothing.** For 2b, with 230 feeds and about 1,000 new entries a day (30,000 a month), one call each:
-
-| Model | The shared part is cached | Nothing is cached |
-|---|---|---|
-| Haiku 5.5 or GPT-6 Luna | **$3 to 5 a month** | $10 to 16 |
-| Sonnet 5.6, for comparison ($2 / 0.10 / 10) | $49 to 94, plus thinking, which cannot be turned off | $198 to 318 |
-| Local | $0 | $0 |
-
-An estimate, with no call made: 3,000 to 4,500 tokens of rules and topics, the same in every call; 100 to 300 for the article; 40 to 100 for the answer; the cache written at 96 refreshes a day. A story of several feeds is labelled once, so the true number should be lower.
-
-## How it works
-
-**Labels.** What is read is title and excerpt of the text that the card *shows*, cut to 1,000 characters and then 128 tokens. So a feed that joins a newspaper's story cannot change that story's topics. If the shown text changes, the article is labelled again. Only articles of the last 30 days are labelled, the newest first.
-
-1. The vector of the text is compared with one vector for each topic. These ship with the app, made from the definitions, the names in three languages, and our own catalogue descriptions.
-2. Each topic's score is measured against its usual score. That is the cure for the few topics that attracted everything in phase 0.
-3. A topic that the catalogue gives the feed gets a bonus. This counts only when the feed's own text is shown (`Use::Own`) and its address has had no new owner.
-4. A fixed curve turns the score into a confidence from 0 to 1. Up to three topics above the limit stay, without the one above a kept topic. None is a valid result.
-
-Without the model, the labels are the catalogue's topics for the feed, with the confidence that Task 1 measures for them (0.5 until then). Publisher tags are a hint in the text for the model, and never set a topic, as decided.
-
-**Ranking.** Candidates are articles of followed feeds, not done, not old, never picked before, seen in the last 3 days, with a chosen topic or an important feed. The weights are **[call]**:
-
-```
-score = 1.0 × confidence of the best chosen topic      (0 to 1; several topics never add up)
-      + 0.6 if the feed is important
-      + 0.3 × 0.5^(age in days)                        (age from the earlier of "published" and
-                                                        "first seen", so a new date gains nothing)
-      + up to 0.1 for Hacker News points               (0.1 at 500 or more, on a log scale)
-```
-
-A feed gets at most 3 of the 10 places, and so does a site. Only when nothing else is left do its others fill the rest, and then older articles of important feeds, as today. The same input gives the same picks; ties go to the newer article, then the ID. The reason is stored with the pick, so it stays true when you change your topics.
-
-**The model's life.** It is loaded when articles wait, works in groups of 16 with two threads, and is dropped after 30 seconds without work. A marker file is written before it is loaded and removed after. If the app died twice in between, the model is turned off and Settings says so, because a fault in C++ would otherwise end the app at every start.
+| Without a key, topics come from similarity to their descriptions | The catalogue came later, with topics that somebody chose for each feed | The catalogue first. The model only if it measures well |
+| Picks are never taken back | `close_day` only adds | They may change once in the morning (question 2) |
+| Topics of the first run | Their feeds are followed, the topics are forgotten | They are kept |
+| The reason says why an article was picked | It is worked out when shown, from what is important now | It is stored with the pick |
+| Keywords can be important, and there are thumbs | Neither is built | 2c |
+| Topics with one feed are looked at again before the first label (`taxonomy.md`) | 11 have one feed. 5 of the first level have none of their own, but children with feeds | Looked at: all 129 stay **[call]**. The screen shows which have no feeds, and one can still be retired later |
 
 ## Security
 
-2a sends no text anywhere. The rows for 2b are here so that 2a prepares for them; the plan of 2b has the details.
+Our code decides, from two things that a feed cannot write: the catalogue, and what you chose.
 
 | Attack | What holds | Hostile test |
 |---|---|---|
-| An article tells the labeller what to say | The local model only makes numbers. It follows no instructions, and all it can give is an ID from our list | `instructions_in_an_article_give_only_topics_of_the_list`, in three languages |
-| Text in a reason | A reason has a code and topic IDs, never words of an article | `a_reason_holds_no_text_of_an_article` |
-| A feed pushes itself up with words of many topics | Only the best topic counts, confidence ends at 1, 3 places for each feed and site | `a_feed_stuffed_with_topics_gets_three_places` |
-| A feed uses dates in the future, or posts the same again and again | The earlier of the two dates counts; an article is picked once; places are counted by feed | `a_date_in_the_future_gains_nothing`, `a_thousand_new_ids_get_three_places` |
-| A feed changes the topics of a newspaper's story, or calls itself a known feed | Only the shown text is read. The catalogue is matched by address, not by name | `a_feed_that_joins_a_story_leaves_its_topics`, `a_feed_with_a_known_name_gets_no_bonus` |
-| A new owner of a known address | No bonus after `new_owner_at` | `a_new_owner_loses_the_bonus` |
-| A text that is huge, or full of odd characters | Cut before the tokenizer; 10 seconds for a group, then those articles count as having no topics | `odd_texts_neither_stop_nor_panic`: 10 MB, zero-width signs, one endless word, damaged emoji |
-| A changed model file | Https only, public addresses only, exact length and SHA-256 before the first use and at each load | `a_model_with_one_other_byte_is_never_loaded`, `a_longer_file_stops_at_its_length`, `a_redirect_home_is_refused` |
-| A script in the UI starts downloads | The commands take no address. One download at a time, and 3 for each day | `the_fourth_download_of_a_day_is_refused` |
-| *2b:* an article steers your AI | No tools, no other article, no facts about you in the call. The answer is read as data: unknown topics, more than 3, or tags over 40 characters are dropped, and links and signs that hide are removed | recorded answers: an unknown topic, 500 tags, HTML, no JSON, a refusal, one that was cut |
-| *2b:* a key leaks | Keychain only, the UI can set and delete, bound to its address, redirects refused for calls with a key | a redirect with a key; a changed address; a key in each kind of error |
-| *2b:* private text leaves | Private feeds and feeds at home are never sent, also not as part of a story | one story from a private and a public feed sends only the public text |
-| *2b:* it spends too much | The most that a call can cost is reserved before it starts; at the cap automatic work stops | calls that run at the same time; a wrong clock; an answer without usage |
+| A feed writes words or tags of your topics into its articles | The text and the tags are not read for this | `no_text_or_tag_of_an_article_gives_it_a_topic` |
+| A feed calls itself like one of the catalogue | It is known by its address, never by its name or site | `a_feed_with_a_known_name_has_no_topics` |
+| A feed posts all day, makes new IDs, or writes dates in the future | Feeds take turns, loud ones go last, and the earlier date counts | `a_thousand_new_articles_get_no_more_than_their_turn`, `a_date_in_the_future_gains_nothing` |
+| A feed joins the story of a newspaper | The feed that is shown gives the topics | `a_second_feed_does_not_take_the_topics_of_a_feed_on_another_host` |
+| The address of a feed got another owner | Its topics from the catalogue end, and so does a topic that you gave it before that | `a_new_owner_does_not_inherit_topics` |
+| Words of an article in the reason | A reason is a code and an ID from our list. An unknown ID in the database shows no reason | `a_reason_holds_only_topics_of_the_list` |
+| A script in the UI sends odd topics | Unknown IDs, or more than 129, are refused | `unknown_topics_are_refused` |
 
-**What the world learns from 2a:** GitHub sees that somebody at this IP address downloads the model.
+**The price of the new owner:** a stopped feed that is followed again counts as one too. It has no topic until you give it one, and its menu says why.
 
 ### Proposed text for `docs/security.md`
 
-It goes in only after the owner approves it (question 8).
+One row, only with the owner's approval (question 6):
 
 | Threat | Defence |
 |---|---|
-| An article or feed talks its way to the top | Our code ranks. Topics come from a fixed list, only from the text that is shown, and several never add up. A feed and a site get at most 3 of the 10 places of a day while others are left. The reason for a pick holds topic IDs, never words of an article |
-| The local model | Downloaded only after a click, over https from one fixed address, and used only with the expected length and SHA-256. It gets text and returns numbers. The library that runs it is C++ in the app's own process: it reads only that file, and numbers that our Rust code made from at most 1,000 characters. After two crashes in a row it stays off |
-
-> **Supply chain, added:** ONNX Runtime comes as a finished library from the server of the `ort` project while building, checked against the SHA-256 in that crate. `cargo deny` does not see it.
->
-> **Accepted risks, added:** A feed that you follow can write about one of your topics to get its places. A flaw in ONNX Runtime would run with the rights of the app.
-
-## How quality is measured
-
-**The set:** 360 articles, 120 in each language, from at least 60 feeds, a third of which are not in the catalogue. About a tenth fit no topic well. The repository gets `crates/core/tests/triage/articles.json` with title, link, language and the right topics, and nothing else. Excerpts are loaded once to `testset/`, which git ignores, so whoever measures later gets fewer of them. That is why each number is also given for titles alone.
-
-**Labelled by hand:** two agents label each article alone, following `docs/taxonomy.md` and without seeing any result. The owner decides where they differ. 40 of each language are for tuning. The other 240 are used once, for the final number.
-
-**To reach, in each language, on those 240:**
-
-| | At least |
-|---|---|
-| Of the topics that are given, how many are right (first level) | 80% |
-| Of the articles with a topic, how many get the right one (first level) | 60% |
-| The same two for the exact topic | reported, no mark |
-| Difference between two languages | 10 points at most |
-
-**And better than no model:** it must find at least 10 points more articles than the catalogue alone, at 80% right. Otherwise it is not worth 252 MB. Then Tasks 4 to 6 are dropped, 2a ships with the catalogue only, and the owner hears about it.
-
-With 80 articles in a language, a result of 80% may be off by about 9 points either way. The report says so, and gives the misses by topic.
+| A feed talks its way into Priority | Our code chooses. A feed has topics only from the catalogue, by its address, or from the user, and loses them when the address may have another owner. Text and tags of articles give none. Feeds take turns, and those that post most go last. A reason holds a topic's ID, never words of an article |
 
 ## Questions for the owner
 
 "Yes" accepts the recommendation.
 
-1. **Topics without a key first, your own AI second?** *Recommended: yes.* Price: your own AI comes one part later.
-2. **Is the model downloaded only after a click that names the size?** *Recommended: yes.* The approved design has it on from the start. Price: whoever never clicks gets topics only for feeds of the catalogue.
-3. **Does the model come from a release of our own repository?** You would upload it once, marked as a prerelease so that the updater never takes it for a version. *Recommended: yes.* Price: five minutes of yours. From Hugging Face it would cost nothing, but one more company would see the download.
-4. **May the topics that the catalogue gives a feed count for its articles?** *Recommended: yes.* Price: an article off the usual subject of its feed can get a wrong topic.
-5. **Are 80% right and 60% found enough, and is the model dropped if it is not 10 points better than the catalogue?** You would decide where two labels differ, about 45 minutes. *Recommended: yes.* Price: your time, and perhaps a 2a without a model.
-6. **May ONNX Runtime, a C++ library, come into the app?** Only if the Rust one is too slow or fails in Task 1. *Recommended: yes.* Price: C++ in the process that holds your data, about 10 MB packed, and a file that is loaded while building.
-7. **At most 3 of the 10 picks from one feed, also from an important one, while others are left?** *Recommended: yes.* Price: an important feed with 8 articles today gets 3 places at first, and the others through "Show more".
-8. **Is the text for `docs/security.md` above approved?** *Recommended: yes.* Price: the two accepted risks in it.
+1. **Topics of the catalogue first, and the local model as a part of its own that has to measure well?** *Recommended: yes.* Price: until then all articles of a feed count the same, and feeds outside the catalogue need a topic by hand.
+2. **May the ten change once, when the first refresh of the day ends?** What you opened, saved or finished stays. *Recommended: yes.* Price: for a moment in the morning you see picks that may go again. Without it, Priority shows mostly yesterday.
+3. **Do important feeds and topics take turns, half and half?** *Recommended: yes.* Price: once you choose topics, important feeds get about 5 of the 10 places on a full day, and today they can get all. The others come with "Show more", which takes turns too.
+4. **Does the feed that posts least go first?** *Recommended: yes.* Price: the newest headlines of big newspapers rarely get in, unless that newspaper is important.
+5. **Can you give a feed its topic by hand?** *Recommended: yes.* Price: some clicks for each such feed, and one more line in its menu.
+6. **Is the row for `docs/security.md` above approved?** *Recommended: yes.* Price: every later change of the choice has to keep to it.
 
 ## Global constraints
 
 - All rules of `AGENTS.md`. SQL only in `store`, core without Tauri, every text in three languages, Rust returns codes.
-- Without topics and without the model, Home behaves exactly as today. The tests of today's Home stay as they are.
-- No test uses the internet or the real model. A `trait Embedder` has a fake one for tests.
-- The model is never loaded on the main thread or while a database lock is held.
-- Labels are facts about the article, chosen topics facts about the user: separate tables.
-- Core still builds and passes its tests on macOS, Windows and Linux, with ONNX Runtime too.
+- Without chosen topics Home behaves exactly as today. The present tests of Home stay unchanged, also the one that counts the steps of SQLite.
+- What you chose is a fact about you, and is stored apart from the articles.
 - Migrations take the next free number, which is 016 today.
-- `fastembed` without default features: never `hf-hub`, which would download by itself.
 
 ## Review focus
 
-1. A whole library after the update: 100,000 articles stay usable while the last 30 days are labelled.
-2. The first open in the morning, offline or before the refresh: Home still gets its picks and never waits for the labeller.
-3. A story whose lead or shown text changes after it was labelled: the old topics must not stay.
-4. The disk is full, or the app quits in the middle of the download: it goes on from there, and no half file is used.
-5. A user with only one feed: it may fill all ten places.
+1. Topics are chosen in the afternoon, when the day is closed: free places fill at once. If there are none, "Show more" follows the topics, and the screen says that the next picks do.
+2. On the first day all articles of new feeds count as old, so Priority is empty: the note says that picks come with new articles.
+3. The set changes while somebody reads or moves through the list: the open article stays, and the selection does not jump to the top.
+4. The app runs through midnight, or the clock is wrong: each day changes at most once.
+5. All topics are removed again: old picks keep their reason, and the choice is that of today.
 
 Each has a test in its task.
 
 ## Order and ownership
 
 ```
-1 measure ───────────────────────────> 5 labeller with the model ──> 6 switch in the UI ──> 7 the whole
-2 topics and ranking in core ──> 3 topics in the UI                       ^
-4 the download ───────────────────────────────────────────────────────────┘
+1 core ──> 2 UI ──> 3 the whole
 ```
-
-1, 2 and 4 can start together. **After 2 and 3 the owner can already use it**, with the catalogue alone. 5 also needs 2.
 
 | Task | Owns |
 |---|---|
-| 1 | `tests/triage/articles.json`, `docs/research/phase-2a-topics.md`; a branch `spike/phase-2a` that is never merged |
-| 2 | core: migration, new `rank.rs`, `triage.rs`, `store/triage.rs`; `store/{home,merge,articles}.rs`, `home.rs`, `pipeline/refresh.rs`. `desktop/src/view.rs` |
-| 3 | `desktop/src/{api,commands}.rs`, `ui/src/{api,topics,settings,starter,home,reader}/`, locales |
-| 4 | core: new `model.rs` |
-| 5 | core: new `embed.rs`, `starter/topic_vectors.bin`, `examples/topics.rs`, `Cargo.toml`, `deny.toml` if needed |
-| 6 | `desktop/src/{backend,refresh}.rs`, `ui/src/topics/` |
-| 7 | `docs/` |
+| 1 | core: new `rank.rs`, `store/topics.rs`, `store/sql/016_topics.sql`; `home.rs`, `store/{home,feeds,articles,migrations}.rs`, `tests/it/{topics,home}.rs` |
+| 2 | `desktop/src/{api,commands,lib}.rs`; `ui/src/{api,topics,settings,starter,home,feeds,reader,locales}/` |
+| 3 | `docs/` |
 
 ## Contracts
 
 ```sql
--- About articles.
-CREATE TABLE label (
-    article_id BLOB NOT NULL REFERENCES article (id) ON DELETE CASCADE,
-    kind       TEXT NOT NULL,      -- 'topic'; 'tag' from 2b
-    value      TEXT NOT NULL,      -- the topic's ID
-    maker      TEXT NOT NULL,      -- 'catalogue', 'local'; 'ai' from 2b
-    version    TEXT NOT NULL,      -- of model, vectors and limits
-    confidence REAL NOT NULL,
-    made_at    TEXT NOT NULL,
-    PRIMARY KEY (article_id, kind, value, maker)
-) STRICT, WITHOUT ROWID;
-CREATE TABLE embedding (
-    article_id BLOB PRIMARY KEY REFERENCES article (id) ON DELETE CASCADE,
-    model      TEXT NOT NULL,
-    scale      REAL NOT NULL,      -- the largest value of this vector, so none is cut off
-    vector     BLOB NOT NULL       -- 384 signed bytes
-) STRICT;
--- SHA-256 of what was labelled and of the labeller's version. Null: it waits.
-ALTER TABLE article ADD COLUMN labelled BLOB;
--- About the user.
+-- About the user. kind is 'topic'; others from 2c.
 CREATE TABLE interest (
-    id BLOB PRIMARY KEY, kind TEXT NOT NULL, value TEXT NOT NULL,   -- kind 'topic'; others from 2c
+    id BLOB PRIMARY KEY, kind TEXT NOT NULL, value TEXT NOT NULL,
     updated_at TEXT NOT NULL, device_id BLOB NOT NULL, deleted_at TEXT,
     UNIQUE (kind, value)
 ) STRICT;
-ALTER TABLE daily_pick ADD COLUMN reason TEXT;   -- JSON of Reason. Null for picks from before
+-- Null: as the catalogue says. 'none': no topic. Otherwise a topic's ID. topic_at: when it was chosen.
+ALTER TABLE subscription ADD COLUMN topic TEXT;
+ALTER TABLE subscription ADD COLUMN topic_at TEXT;
+-- JSON of Reason. Null for picks from before: their reason is worked out as today.
+ALTER TABLE daily_pick ADD COLUMN reason TEXT;
+-- 0: a refresh ended before the set was started. Then only free places are filled.
+ALTER TABLE closed_day ADD COLUMN is_full INTEGER NOT NULL DEFAULT 1;
 ```
 
-Vectors take about 0.4 MB a day with 1,000 articles. An index for articles that wait has only leads.
-
 ```rust
-// triage.rs
-pub struct Topics { pub chosen: Vec<&'static str>, pub suggested: Vec<&'static str> }
-pub struct LabelJob { pub article: Uuid, pub text: String, pub feed_topics: &'static [String], pub key: [u8; 32] }
-pub struct TopicLabel { pub topic: &'static str, pub confidence: f32 }
-pub struct Labeller;  // work(&self) -> Result<(), StoreError>; a second call makes the first go on
-
-// rank.rs, without store or clock
-pub struct Candidate { pub id: Uuid, pub feed: Uuid, pub site: String, pub published: Timestamp,
-    pub first_seen: Timestamp, pub topics: Vec<TopicLabel>, pub important: bool, pub points: Option<u32> }
-pub fn choose(candidates: &[Candidate], chosen: &HashSet<&str>, taken: &[(Uuid, String)],
+// rank.rs: without store and clock
+pub struct Candidate { pub id: Uuid, pub feed: Uuid, pub topics: Vec<&'static str>, pub important: bool, pub date: Timestamp }
+pub struct Taken { pub feed: Uuid, pub reason: Reason }
+pub fn choose(candidates: &[Candidate], chosen: &HashSet<&'static str>, taken: &[Taken],
     now: Timestamp, count: usize) -> Vec<(Uuid, Reason)>;
 
 // home.rs
-pub enum Reason { ImportantFeed, Topics { ids: Vec<String> } }   // at most two, the best first
+pub enum Reason { ImportantFeed, Topic(&'static str) }      // the chosen topic
 
-// store/triage.rs
+// store/topics.rs
+pub enum FeedTopic { Automatic, None, Chosen(&'static str) }
+pub struct Topics { pub chosen: Vec<&'static str>, pub suggested: Vec<&'static str>,
+    pub feeds: HashMap<&'static str, u32>, pub without: Vec<Uuid> }
 fn topics(&self) -> Result<Topics, StoreError>;
-fn set_topics(&self, ids: &[String]) -> Result<(), StoreError>;          // an unknown ID is an error
-fn label_jobs(&self, version: &str, limit: u32) -> Result<Vec<LabelJob>, StoreError>;
-fn save_labels(&self, job: &LabelJob, labels: &[TopicLabel], vector: Option<&[f32]>) -> Result<bool, StoreError>;
-    // false when the text changed meanwhile, and nothing is stored
-
-// model.rs
-pub enum ModelState { Missing, Loading { done: u64, total: u64 }, Ready, Off, Failed(ModelFault) }
-pub enum ModelFault { Network, Disk, WrongFile, Crashed, TooOften }
-
-// embed.rs
-pub trait Embedder: Send { fn embed(&mut self, texts: &[String]) -> Result<Vec<[f32; 384]>, EmbedError>; }
-pub fn topics_of(vector: &[f32; 384], feed_topics: &[String]) -> Vec<TopicLabel>;
+fn set_topics(&self, ids: &[&'static str]) -> Result<(), StoreError>;
+fn set_feed_topic(&self, feed: Uuid, topic: FeedTopic) -> Result<(), StoreError>;
+fn topics_of(conn: &Connection, feed: Uuid) -> rusqlite::Result<Vec<&'static str>>;
 ```
 
-Commands for the UI: `topics() -> { chosen, suggested, all, model }`, `set_topics(ids)`, `set_topic_model(on)`, `cancel_model()`, and the event `topics-changed`. None takes an address or a path.
-
-When a pick is made, `choose` gets as `taken` the feed and site of what the day has already. Labels of `ai` replace all others of that article once 2b exists; until then `local` replaces `catalogue`.
+- `topics_of` gives the topic by hand if `topic_at` is after `new_owner_at`, or else those of `catalogue::at_address` if `new_owner_at` is null.
+- `suggested` has the topics of at least two followed feeds that are not chosen, the most frequent first, at most 6.
+- `close_day` with chosen topics: with an empty set it only stores the day with `is_full = 0`, and the first open then fills it. With such a day, or more than 10 picks, it fills free places and closes. Otherwise it takes back the picks with `first_day` today whose article is not read, saved or done, chooses again, and closes. All in one transaction.
+- `add` and `move_picks` take the reason along. A pick that is made again gets the new one.
+- Commands: `topics()`, `set_topics(ids)`, `set_feed_topic(id, topic)`. `FeedInfo` gets `topics`, `topicChoice` and `lostTopics`; `ArticleView` gets `topics`.
 
 ---
 
-### Task 1: Measure
+### Task 1: Topics and the choice, in core
 
-A throwaway branch. Only the set and the report are merged.
+- [ ] Write failing tests for `choose` in `rank.rs`, one for each part of the rule: `both_sides_take_turns`, `topics_take_turns`, `a_feed_gets_its_second_place_last`, `the_last_day_goes_before_quiet_feeds`, `one_side_alone_fills_all_places`, `one_feed_alone_fills_all_places`, `a_first_level_topic_includes_those_below` and not the other way round, `what_the_day_has_counts`, `the_order_of_the_input_does_not_matter`. And one with 230 feeds, 1 topic and 30 important feeds: 5 and 5.
+- [ ] Write failing tests in `tests/it/topics.rs`: by hand before the catalogue; "none"; a feed that is removed and followed again has no topic by hand; a removed interest keeps its row; suggestions; the story of two feeds, where the shown one has a topic and where only the other has. And the hostile tests of the table on names, tags, stories, owners and reasons.
+- [ ] Write failing tests in `tests/it/home.rs`: `the_refresh_changes_the_set_once`; `what_was_opened_saved_or_finished_stays`; `picks_of_earlier_days_stay`; `show_more_before_the_refresh_keeps_the_set`; `a_refresh_before_the_first_open_changes_nothing_later`; `offline_the_set_stays`; `an_article_that_was_taken_back_can_be_picked_again`; `the_reason_moves_to_the_next_day` and `the_reason_moves_with_a_merged_story`; `show_more_counts_from_zero`; topics chosen after closing fill free places; numbers 4 and 5 of the review focus.
+- [ ] Add "topics chosen" to `home_reads_little_of_100_000_articles`, with all feeds in a topic. Its limit is at most twice that of "all feeds important".
+- [ ] Implement, with the hash of the migration in `a_released_migration_never_changes`. Candidates are read in one query from the articles of the last 3 days. Commit: `feat: choose Priority by topics`.
 
-- [ ] Collect the 360 articles and have them labelled as above. Commit the set **before** any model runs. A test holds its form: known IDs, 1 to 3 topics or none, no field with other text.
-- [ ] Measure the catalogue alone. That is the number to beat.
-- [ ] Measure both model files, with topic vectors from (a) the definition, (b) that and the three names, (c) that and the catalogue descriptions of the topic. Fit bonus, curve and limit on the 120 for tuning only.
-- [ ] Measure texts in a second, time to load, peak memory, and memory 30 seconds after the model is dropped. Compare 8-bit vectors, with a scale each, to full ones: at least 98% of the same top 20.
-- [ ] Give `tract-onnx` half a day with the same files. It wins if its vectors agree (cosine 0.999) and it does at least 50 texts a second.
-- [ ] Run `cargo deny check` on the chosen crates, and note the growth of the app and the lowest macOS.
-- [ ] Look at the 16 topics with at most one feed.
-- [ ] Run the best variant once on the other 240. Write the report with all misses. **Stop and tell the owner if a mark is missed.** Commit: `docs: how well topics are recognised`.
+### Task 2: Topics in the UI
 
-### Task 2: Topics and ranking in core
+- [ ] Write a failing test in `desktop` that unknown topics are refused by both commands.
+- [ ] Write failing tests for Settings: choose and remove with the keyboard only; "all of it" for a first level; the number of feeds, and "none yet" with its way to Discover; suggestions; "Show the other 19" opens Feeds with only those; an error keeps the choice on the screen.
+- [ ] Write failing tests for the menu of a feed: "Automatic" names the topic; "None"; the reason after a possible new owner.
+- [ ] Write failing tests for the rest: the first run keeps its topics; the reason and the reader in three languages; the empty Priority offers "Choose topics" beside "Choose feeds"; numbers 1 to 3 of the review focus; the largest letters at 640 by 480.
+- [ ] Implement, with samples in the sample API and `UPDATE_TYPES=1`. Commit: `feat: choose topics`.
 
-- [ ] Write failing tests for `choose` in `rank.rs`: a chosen topic comes before none; one of the first level matches those below it, and not the other way round; many topics are worth no more than the best; the formula at its limits; 3 for a feed and for a site, also with those that are `taken`; `one_feed_alone_may_fill_all_places`; the order never depends on the order of the input; the hostile cases on places and dates.
-- [ ] Write failing tests for the store in `tests/it/triage.rs`: labels from the catalogue; `Use::PageAlone` and a new owner get no bonus; a changed text or lead waits again; `save_labels` after a change stores nothing; topics survive an import, and a removed one keeps a marker; suggestions are the topics that at least two followed feeds have.
-- [ ] Write failing tests for Home: without topics all is as before; the reason stays when the topic is removed; "Show more" goes on with the ranking; `closing_the_day_waits_for_labels_and_gives_up_after_the_limit`, with a limit of 50 ms; `home_never_waits_for_the_labeller`.
-- [ ] Write a failing test for size: 100,000 articles, 3,000 candidates, Home at most 30 ms slower than before.
-- [ ] Implement, with the migration's hash in `a_released_migration_never_changes`. Refreshing calls the labeller before `close_day`. Commit: `feat: rank Priority by topics`.
+### Task 3: The whole app
 
-### Task 3: Topics in the UI
-
-- [ ] Write failing tests: choose and remove with the keyboard only; a first-level topic shows that it includes the others; suggestions; an error keeps the choice on the screen; the first run stores its topics, and says so before "Start"; the reason in all three languages, two topics joined by `Intl.ListFormat`; the empty Priority offers "Choose topics"; the largest letters at 640 by 480.
-- [ ] Write a failing test that a command with an unknown topic, or with more than 129, is refused.
-- [ ] Implement, with samples in the sample API. Commit: `feat: choose topics`.
-
-### Task 4: The download
-
-`Fetcher::get_part` loads the files in parts of 4 MB to a `.partial` file in the data folder, so it can go on later. After the last part, the file is checked and renamed. The small files of the tokenizer ship with the app. If the server gives no parts, it ends with `Network`; Task 1 checks that with the real address.
-
-- [ ] Write failing tests with wiremock: it goes on after a restart; cancelling keeps the part for a day, turning off deletes all; a changed file starts anew; a full disk; two calls make one download; progress is told at most once a second.
-- [ ] Write the hostile tests of the table, and `a_server_that_sends_a_byte_a_second_ends`.
-- [ ] Implement, commit: `feat: download the topic model on request`.
-
-### Task 5: The labeller with the model
-
-- [ ] Write failing tests with a fake `Embedder`: groups of 16, the newest first; it is dropped after a pause; an error leaves the catalogue's labels; turning it off stops after the group; two crashes turn it off; new vectors label the last 30 days again, and only those; reading and refreshing go on meanwhile.
-- [ ] Write the hostile tests on texts, and `topic_vectors_belong_to_this_list`: the file names the SHA-256 of `topics.json` and of the model.
-- [ ] Implement. `examples/topics.rs` makes the vectors, and measures the set again with the real model. It must give the numbers of Task 1. Commit: `feat: recognise topics on this computer`.
-
-### Task 6: The switch
-
-- [ ] Write failing tests: each `ModelState` and `ModelFault` has its text in three languages; the size stands on the button before anything is loaded; nothing is asked from the network until the click, also after an update; the state is right after a restart; closing the window does not end the download.
-- [ ] Implement, commit: `feat: offer the topic model in Settings`.
-
-### Task 7: The whole app
-
-- [ ] With the packaged local build and a copy of a large library: an hour in the background, memory after labelling, a morning with 300 new articles, offline, and quitting in each phase. Write the numbers here.
+- [ ] With the packaged local build and a library of 230 feeds: seven mornings with a changed clock, one of them offline and one opened before the refresh. Write down what was picked and missed.
 - [ ] Run all suites and `scripts/check-rules.sh`.
-- [ ] Update the design (sections 6, 8, 9 and 11), the glossary (your topics, confidence, labeller), the decisions and the roadmap. Put the approved text into `docs/security.md`, corrected where the code came out differently.
+- [ ] Update the design (sections 6, 8, 9 and 11), the glossary (your topics, topic by hand), `docs/taxonomy.md`, the decisions and the roadmap. Put the approved row into `docs/security.md`.
 
-**For the owner:** upload the model file, then use it for a week. Each day, how many of the ten picks were worth it? Seven or more on most days, and 2b can begin.
-
-## Open choices
-
-| **[call]** | Alternative |
-|---|---|
-| The model runs in the app's process | A helper process: a crash ends only the helper, and memory comes back for sure. More to build and sign. Taken if Task 1 finds more than 300 MB left after the model is dropped |
-| Weights fixed in code | Sliders. Nobody knows what 0.6 means |
-| Old picks keep their place when better articles arrive | Changing the set under your eyes |
-| No "wrong topic" button | It comes with the thumbs in 2c, which need the same place |
+**For the owner:** use it for a week. How many of your feeds have a topic without your help, and how many of the ten were worth it each day?
