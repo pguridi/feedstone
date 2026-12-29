@@ -184,6 +184,13 @@ If extraction fails or a page is paywalled, show the excerpt and a link. A page 
 
 **Retention:** blocks and text forever. Compressed original pages for 30 days, permanently for saved items, so they can be extracted again. Images for 30 days, permanently for saved items.
 
+**Pictures for lists.** Rust makes a small copy of the icon of each feed and of one picture for each article, and the UI gets nothing else for a list. The plan `docs/superpowers/plans/2026-12-28-images.md` has the rules.
+- They are fetched after a refresh and never because of what is on the screen, so sites do not learn what the user looks at. All followed feeds get their icon by themselves, also imported ones, and while the window is closed.
+- The icon is that of the site that the feed names. Podcasts, and services that many people share, have the picture that the feed names. The logo that Medium gives whoever has none does not count.
+- The picture of an article is the one that its feed names, or else one of the first two in the text of the feed, or else the one that its page names. Only the head of a page is read for that, and only on the site that answered with the feed. A picture that much of a feed shares is a logo and is left out.
+- A picture has at most 1 MB and 12 million pixels. No SVG and no AVIF. All thumbnails together may load 200 MB in 24 hours, and the newest articles come first.
+- An icon is always square. A white drawing on a clear ground gets a dark one, because the tile of an icon is white in both themes. A picture that shows nothing on any ground is refused. **[call]**
+
 ## 8. Data
 
 SQLite through `rusqlite`, with bundled SQLite, WAL mode and FTS5.
@@ -194,9 +201,10 @@ The central rule: **facts about an article and facts about the user live in sepa
 |---|---|
 | About articles | `feed`, `article`, `article_content`, `label`, `summary`, `embedding` |
 | About the user | `subscription`, `folder`, `folder_feed`, `item_state`, `listening`, `feedback`, `interest`, `setting` |
-| Local only | `raw_page`, `image_cache`, `job`, `ai_usage` |
+| Local only | `raw_page`, `image_cache`, `feed_icon`, `thumbnail`, `picture_request`, `job`, `ai_usage` |
 
 - `label`, `summary` and `embedding` record the model, prompt version and time. Summaries are keyed by language. Translations will use the same pattern and stay private, because a full translation is a copy of someone's work.
+- Icons and thumbnails are files named after the SHA-256 of what is in them. `article.pictures_of` says whose pictures may stand beside title and site, and is written together with those, so that no picture of one site stands under the name of another. Thumbnails stay for 30 days, and always for saved articles and the 20 newest of each feed. `picture_request` counts requests and bytes for the limits of a day. It has only hosts, because an address may hold a token.
 - **Merging:** items that link to the same page are shown as one article, listing every source. Hacker News items merge into the page they link to.
   - Each feed keeps its own article. Those that lead to the same page form a group, and the oldest one stands for it. The first page of a site joins nothing, and neither do several articles of one feed with the same link, such as episodes of a podcast.
   - The match uses the item's link after redirects and removal of tracking parameters. A page's own canonical tag counts only within the same site, so nobody can claim another site's article. A link to a part of a page, such as one comment, joins nothing. **[call]**
@@ -266,6 +274,8 @@ The daily set is stored, not recalculated on every refresh. It is picked at the 
 **Old articles.** What the first answer of a new feed brings is no news when it was published more than 7 days before the user added the feed, or has no date: it does not count as unread and is not in Home, but stays in the list of its feed. The newest article of that answer is always news, and so is everything that comes later. A story in a group is old only when it is for all its feeds. Articles from before this was stored are all news.
 
 **Discover** shows the feeds of the catalogue by topic, for the languages that the user reads, with a search over names, sites, subjects and descriptions, with or without accents. Up to six suggestions come first, each with the followed feeds that led to it. Opening it, searching and the suggestions ask no site. "Latest articles" asks the site of one feed for its newest five titles and stores nothing. Following takes one click, and so does taking it back.
+
+**Icons and thumbnails.** Each feed stands with its icon in the sidebar, on the cards, in the reader and on the Feeds screen. Without one there is the first letter of its name, in a quiet colour worked out from the name. Discover shows letters only, because browsing asks nobody. In a list the thumbnail stands after the title, 72 by 48. No row changes its height when one arrives, and in Priority its room is kept from the start, so nothing moves. "Pictures in lists" in Settings turns thumbnails off, and then none is fetched. Icons stay.
 
 **Two layouts, chosen in settings:**
 - **One list** (default): opening an article takes over the main area.
