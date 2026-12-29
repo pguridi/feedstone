@@ -1,0 +1,454 @@
+{
+ "about": "Made from the documents of the provider on 2026-12-29, not recorded. Each entry names its page. Task 9 replaces them.",
+ "complete": {
+  "page": "https://developers.openai.com/api/reference/resources/responses/methods/create",
+  "status": 200,
+  "body": {
+   "id": "resp_made_up",
+   "object": "response",
+   "status": "completed",
+   "error": null,
+   "incomplete_details": null,
+   "model": "gpt-6-luna",
+   "output": [
+    {
+     "type": "reasoning",
+     "id": "rs_made_up",
+     "summary": []
+    },
+    {
+     "type": "message",
+     "id": "msg_made_up",
+     "status": "completed",
+     "role": "assistant",
+     "content": [
+      {
+       "type": "output_text",
+       "text": "{\"topics\":[\"economy\",\"law\"],\"words\":\"bank, court\"}",
+       "annotations": [],
+       "logprobs": []
+      }
+     ]
+    }
+   ],
+   "usage": {
+    "input_tokens": 4000,
+    "input_tokens_details": {
+     "cached_tokens": 3000,
+     "cache_write_tokens": 500
+    },
+    "output_tokens": 60,
+    "output_tokens_details": {
+     "reasoning_tokens": 0
+    },
+    "total_tokens": 4060
+   }
+  }
+ },
+ "cut": {
+  "page": "https://developers.openai.com/api/reference/resources/responses/methods/create",
+  "status": 200,
+  "body": {
+   "id": "resp_made_up",
+   "object": "response",
+   "status": "incomplete",
+   "error": null,
+   "incomplete_details": {
+    "reason": "max_output_tokens"
+   },
+   "model": "gpt-6-luna",
+   "output": [
+    {
+     "type": "reasoning",
+     "id": "rs_made_up",
+     "summary": []
+    },
+    {
+     "type": "message",
+     "id": "msg_made_up",
+     "status": "completed",
+     "role": "assistant",
+     "content": [
+      {
+       "type": "output_text",
+       "text": "{\"topics\":[\"economy\",\"law\"],\"words\":\"bank, court\"}",
+       "annotations": [],
+       "logprobs": []
+      }
+     ]
+    }
+   ],
+   "usage": {
+    "input_tokens": 4000,
+    "input_tokens_details": {
+     "cached_tokens": 3000,
+     "cache_write_tokens": 500
+    },
+    "output_tokens": 60,
+    "output_tokens_details": {
+     "reasoning_tokens": 0
+    },
+    "total_tokens": 4060
+   }
+  }
+ },
+ "filtered": {
+  "page": "https://developers.openai.com/api/reference/resources/responses/methods/create",
+  "status": 200,
+  "body": {
+   "id": "resp_made_up",
+   "object": "response",
+   "status": "incomplete",
+   "error": null,
+   "incomplete_details": {
+    "reason": "content_filter"
+   },
+   "model": "gpt-6-luna",
+   "output": [
+    {
+     "type": "reasoning",
+     "id": "rs_made_up",
+     "summary": []
+    },
+    {
+     "type": "message",
+     "id": "msg_made_up",
+     "status": "completed",
+     "role": "assistant",
+     "content": [
+      {
+       "type": "output_text",
+       "text": "{\"topics\":[\"economy\",\"law\"],\"words\":\"bank, court\"}",
+       "annotations": [],
+       "logprobs": []
+      }
+     ]
+    }
+   ],
+   "usage": {
+    "input_tokens": 4000,
+    "input_tokens_details": {
+     "cached_tokens": 3000,
+     "cache_write_tokens": 500
+    },
+    "output_tokens": 60,
+    "output_tokens_details": {
+     "reasoning_tokens": 0
+    },
+    "total_tokens": 4060
+   }
+  }
+ },
+ "refused": {
+  "page": "https://developers.openai.com/api/docs/guides/structured-outputs",
+  "status": 200,
+  "body": {
+   "id": "resp_made_up",
+   "object": "response",
+   "status": "completed",
+   "error": null,
+   "incomplete_details": null,
+   "model": "gpt-6-luna",
+   "output": [
+    {
+     "type": "reasoning",
+     "id": "rs_made_up",
+     "summary": []
+    },
+    {
+     "type": "message",
+     "id": "msg_made_up",
+     "status": "completed",
+     "role": "assistant",
+     "content": [
+      {
+       "type": "refusal",
+       "refusal": "I'm sorry, I cannot assist with that request."
+      }
+     ]
+    }
+   ],
+   "usage": {
+    "input_tokens": 4000,
+    "input_tokens_details": {
+     "cached_tokens": 3000,
+     "cache_write_tokens": 500
+    },
+    "output_tokens": 60,
+    "output_tokens_details": {
+     "reasoning_tokens": 0
+    },
+    "total_tokens": 4060
+   }
+  }
+ },
+ "failed": {
+  "page": "https://developers.openai.com/api/reference/resources/responses/methods/create",
+  "status": 200,
+  "body": {
+   "id": "resp_made_up",
+   "object": "response",
+   "status": "failed",
+   "error": {
+    "code": "server_error",
+    "message": "made up"
+   },
+   "incomplete_details": null,
+   "model": "gpt-6-luna",
+   "output": [],
+   "usage": null
+  }
+ },
+ "models": {
+  "page": "https://developers.openai.com/api/reference/resources/models/methods/list",
+  "status": 200,
+  "body": {
+   "object": "list",
+   "first_id": "gpt-6.2-sol",
+   "last_id": "gpt-6-luna",
+   "has_more": false,
+   "data": [
+    {
+     "id": "gpt-6.2-sol",
+     "object": "model",
+     "created": 1686935002,
+     "owned_by": "openai",
+     "shutdown_date": null
+    },
+    {
+     "id": "gpt-6-luna",
+     "object": "model",
+     "created": 1686935002,
+     "owned_by": "openai",
+     "shutdown_date": null
+    },
+    {
+     "id": "gpt-4o",
+     "object": "model",
+     "created": 1686935002,
+     "owned_by": "openai",
+     "shutdown_date": null
+    }
+   ]
+  }
+ },
+ "models_of_the_plan": {
+  "page": "https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference",
+  "status": 200,
+  "body": {
+   "models": [
+    {
+     "slug": "gpt-6.2-sol",
+     "display_name": "GPT-6.2 Sol",
+     "visibility": "list"
+    },
+    {
+     "slug": "hidden",
+     "display_name": "Hidden",
+     "visibility": "hide"
+    }
+   ]
+  }
+ },
+ "errors": {
+  "credit_balance_exhausted": {
+   "page": "https://developers.openai.com/api/docs/guides/error-codes",
+   "status": 429,
+   "body": {
+    "error": {
+     "message": "made up",
+     "type": "insufficient_quota",
+     "param": null,
+     "code": "credit_balance_exhausted"
+    }
+   }
+  },
+  "organization_spend_limit_exceeded": {
+   "page": "https://developers.openai.com/api/docs/guides/error-codes",
+   "status": 429,
+   "body": {
+    "error": {
+     "message": "made up",
+     "type": "insufficient_quota",
+     "param": null,
+     "code": "organization_spend_limit_exceeded"
+    }
+   }
+  },
+  "project_spend_limit_exceeded": {
+   "page": "https://developers.openai.com/api/docs/guides/error-codes",
+   "status": 429,
+   "body": {
+    "error": {
+     "message": "made up",
+     "type": "insufficient_quota",
+     "param": null,
+     "code": "project_spend_limit_exceeded"
+    }
+   }
+  },
+  "api_key_spend_limit_exceeded": {
+   "page": "https://developers.openai.com/api/docs/guides/error-codes",
+   "status": 429,
+   "body": {
+    "error": {
+     "message": "made up",
+     "type": "insufficient_quota",
+     "param": null,
+     "code": "api_key_spend_limit_exceeded"
+    }
+   }
+  },
+  "organization_usage_limit_exceeded": {
+   "page": "https://developers.openai.com/api/docs/guides/error-codes",
+   "status": 429,
+   "body": {
+    "error": {
+     "message": "made up",
+     "type": "insufficient_quota",
+     "param": null,
+     "code": "organization_usage_limit_exceeded"
+    }
+   }
+  },
+  "slow_down": {
+   "page": "https://developers.openai.com/api/docs/guides/error-codes",
+   "status": 429,
+   "body": {
+    "error": {
+     "message": "made up",
+     "type": "rate_limit_error",
+     "param": null,
+     "code": "slow_down"
+    }
+   }
+  },
+  "server_is_overloaded": {
+   "page": "https://developers.openai.com/api/docs/guides/error-codes",
+   "status": 503,
+   "body": {
+    "error": {
+     "message": "made up",
+     "type": "service_unavailable_error",
+     "param": null,
+     "code": "server_is_overloaded"
+    }
+   }
+  },
+  "model_not_found": {
+   "page": "https://developers.openai.com/api/docs/guides/error-codes",
+   "status": 404,
+   "body": {
+    "error": {
+     "message": "made up",
+     "type": "invalid_request_error",
+     "param": null,
+     "code": "model_not_found"
+    }
+   }
+  },
+  "invalid_prompt": {
+   "page": "https://developers.openai.com/api/docs/guides/error-codes",
+   "status": 400,
+   "body": {
+    "error": {
+     "message": "made up",
+     "type": "invalid_request_error",
+     "param": null,
+     "code": "invalid_prompt"
+    }
+   }
+  },
+  "wrong key": {
+   "page": "https://developers.openai.com/api/docs/guides/error-codes",
+   "status": 401,
+   "body": {
+    "error": {
+     "message": "made up",
+     "type": "invalid_request_error",
+     "param": null,
+     "code": "invalid_api_key"
+    }
+   }
+  },
+  "country": {
+   "page": "https://developers.openai.com/api/docs/guides/error-codes",
+   "status": 403,
+   "body": {
+    "error": {
+     "message": "made up",
+     "type": "invalid_request_error",
+     "param": null,
+     "code": null
+    }
+   }
+  },
+  "subscription_sharing_user_not_eligible": {
+   "page": "https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery",
+   "status": 403,
+   "body": {
+    "error": {
+     "message": "made up",
+     "type": null,
+     "param": null,
+     "code": "subscription_sharing_user_not_eligible"
+    }
+   }
+  },
+  "subscription_sharing_invalid_user": {
+   "page": "https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery",
+   "status": 401,
+   "body": {
+    "error": {
+     "message": "made up",
+     "type": null,
+     "param": null,
+     "code": "subscription_sharing_invalid_user"
+    }
+   }
+  },
+  "chatpass_v2_scope_not_authorized": {
+   "page": "https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery",
+   "status": 403,
+   "body": {
+    "error": {
+     "message": "made up",
+     "type": null,
+     "param": null,
+     "code": "chatpass_v2_scope_not_authorized"
+    }
+   }
+  },
+  "chatpass_v2_invalid_authorization_context": {
+   "page": "https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery",
+   "status": 403,
+   "body": {
+    "error": {
+     "message": "made up",
+     "type": null,
+     "param": null,
+     "code": "chatpass_v2_invalid_authorization_context"
+    }
+   }
+  },
+  "subscription_sharing_usage_limit_exceeded": {
+   "page": "https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery",
+   "status": 429,
+   "body": {
+    "error": {
+     "message": "made up",
+     "type": null,
+     "param": null,
+     "code": "subscription_sharing_usage_limit_exceeded"
+    }
+   }
+  },
+  "only a detail": {
+   "page": "https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery",
+   "status": 503,
+   "body": {
+    "detail": "made up"
+   }
+  }
+ }
+}

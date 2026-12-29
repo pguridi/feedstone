@@ -30,23 +30,23 @@ From the documents of the providers, 2026-12-29. No provider was called.
 | Complete when | `status: completed` | `stop_reason: end_turn` | `finish_reason: stop` |
 | Cut or refused | `incomplete`, a part `refusal` | `max_tokens`, `model_context_window_exceeded`, `refusal` | `length`, `content_filter`, or status 400 with `max_tokens_exceeded` |
 | Input in `usage` | `input_tokens`, **with** what came from the cache | `input_tokens`, **without** it; add `cache_read_…` and `cache_creation_input_tokens` | `prompt_tokens`, with it; also `cost` in dollars |
-| No money | 429 with `credit_balance_exhausted`, `organization_spend_limit_exceeded`, `project_spend_limit_exceeded`, `api_key_spend_limit_exceeded` or `organization_usage_limit_exceeded` | 402; 429 with `enforced_spend_limit_reached`; 400 whose message begins with "You have reached your specified" | `error.metadata.limit_source`: `openrouter_credits`, `openrouter_key_limit`, `openrouter_guardrail_budget`, `openrouter_workspace_budget`; often with `resets_at` |
+| No money | 429 with `credit_balance_exhausted`, `organization_spend_limit_exceeded`, `project_spend_limit_exceeded`, `api_key_spend_limit_exceeded` or `organization_usage_limit_exceeded`; without a known code, the type `insufficient_quota` | 402; 429 with `enforced_spend_limit_reached` or `contract_spend_limit_reached`; 400 whose message begins with "You have reached your specified" | `error.metadata.limit_source`: `openrouter_credits`, `openrouter_key_limit`, `openrouter_guardrail_budget`, `openrouter_workspace_budget`; often with `resets_at` |
 
 At OpenRouter an error can come with status 200, a 403 can mean a budget or one flagged article, and a 402 with `openrouter_in_flight_budget` is only a short wait.
 
 **Limits of a schema**
 
-- **OpenAI:** 1,000 enum values, and above 250 of them 15,000 characters together; 10 levels. Every field is required and every object is closed.
+- **OpenAI:** 1,000 enum values, and above 250 of them 15,000 characters together; 120,000 characters with the names of the fields; 5,000 fields; 10 levels. Every field is required and every object is closed.
 - **Anthropic:** no `maxItems`, `minimum` or `maximum`. Many different schemas in a short time give a 429. Up to version 5.5, so also Haiku 5.5, **a value can come back with other capitals**, and at most 16 fields may be null or of two types. Whether our 129 topics are "too complex", only the first real request tells.
 - **OpenRouter:** those of the provider behind it. Some take the schema only as a hint.
 - **Ollama and LM Studio** [4] take it like OpenRouter.
 
-**The ChatGPT plan** [5] uses Responses, but `stream: true` is a must and `max_output_tokens` is refused. The text comes in `response.output_text.delta`; the end is `response.completed`, `.incomplete`, `.failed` or `error`. Its list of models has another form: `slug`, `display_name`, `visibility`. An error before the stream can be only `{"detail": …}`. ID tokens are signed with RS256. **[trial]**: does it take `text.format`; what is used and reported; is `prompt_cache_options` taken.
+**The ChatGPT plan** [5] uses Responses, but `stream: true` is a must and `max_output_tokens` is refused. The text comes in `response.output_text.delta`; the end is `response.completed`, `.incomplete`, `.failed` or `error`. Its list of models has another form, which Task 2 reads too: `slug`, `display_name`, `visibility`. An error before the stream can be only `{"detail": …}`. ID tokens are signed with RS256. **[trial]**: does it take `text.format`; what is used and reported; is `prompt_cache_options` taken.
 
 **Money**
 
 - **Writing to the cache costs 1.25 times the input price** at OpenAI and Anthropic. Still, labels cost about 3 to 5 dollars a month with the cache and 10 to 16 without.
-- Haiku 5.5 costs five times as much above 100,000 tokens of input.
+- Haiku 5.5 costs five times as much above 100,000 tokens of input, and GPT-6 Luna twice as much above 272,000.
 - At OpenRouter a model's price depends on provider, hour and length, sometimes with a fee for each request.
 - GPT-6.2 and later put `instructions` **after** the text, so those are never cached.
 
@@ -95,7 +95,7 @@ pub enum Schema {
 }
 pub fn read<T: DeserializeOwned>(&self, answer: &str) -> Result<T, DoesNotFit>;
 
-// core/ai/job.rs
+// core/ai/job.rs. `Rules` is in core/ai/mod.rs, because the formats need it.
 pub struct Job<'a> {
     pub kind: JobKind,                           // Test, Labels
     pub start: Start,                            // ByUser, Automatic
@@ -165,10 +165,11 @@ Each is reviewed alone, and merged alone except 4 to 6: each of these has a pull
 
 - [ ] **Task 1: Secrets.** `core/src/secrets.rs` with the trait and `InMemory`, which can be told to fail, for tests; `desktop/src/secrets.rs` with the Keychain, on other systems an error. The service name is the identifier of the app. `place` for an AI is provider, address and way of paying. Errors: `Denied`, `Unavailable`. No test opens a real Keychain; the owner tries it with an example program. Tests: `a_secret_is_replaced_whole`, `deleting_nothing_is_fine`, `another_place_has_another_secret`, `each_channel_has_its_own_service`.
 
-- [ ] **Task 2: Formats and the schema.** `core/src/ai/{mod,schema,prices}.rs` and `ai/format/{mod,responses,messages,chat}.rs`, all without network. Each format has `request`, `answer`, `models` and `error`. Answers come whole.
+- [x] **Task 2: Formats and the schema.** `core/src/ai/{mod,schema,prices}.rs` and `ai/format/{mod,responses,messages,chat}.rs`, all without network. Each format has `request`, `answer`, `models` and `error`. Answers come whole.
   - **One schema for all.** Numbers and lengths are never in it, because OpenRouter can pass it on to Anthropic; our check has them. One that breaks a limit of section 2, or has two values that differ only in capitals, is a failing test. `OneOf` is compared without capitals and gives our own spelling.
   - `Use { input, cached, written, output, cost }` means the same for all.
-  - **OpenAI:** the cache is marked by hand after the rules, so that the articles are not written to it, for models of our list. **Anthropic:** `cache_control` at the rules. **OpenRouter:** `data_collection: deny`, `require_parameters: true`, `max_price` with `request`; `reasoning` only when the model's `supported_parameters` has it, or no provider is left. `max_price` counts dollars for a million tokens, the list dollars for one. **Own address:** the schema also stands in the rules, and nothing about thinking is sent.
+  - **OpenAI:** the cache is marked by hand after the rules, so that the articles are not written to it, for models of our list. **Anthropic:** `cache_control` at the rules. **OpenRouter:** `data_collection: deny`, `require_parameters: true`, `max_price` with `request`; `reasoning` only when the model's `supported_parameters` has it, or no provider is left. `max_price` counts dollars for a million tokens, the list dollars for one, both as text. The list is asked only for models that take a schema; it can still have several hundred KB or more, so Task 3 must not limit it to the 1 MB of an answer without looking. **Own address:** the schema also stands in the rules, and nothing about thinking is sent.
+  - **Thinking:** Anthropic and OpenRouter say in their lists what a model takes. OpenAI does not, so the app knows six models from the documents. To any other model of OpenAI nothing is said about thinking or the cache, because it could refuse that, and it needs room for thinking in Task 5.
   - Prices of `gpt-6-luna` and `claude-haiku-5-5`, with their date, in billionths of a dollar.
   - Recorded answers in `core/tests/it/ai/`, made from the documents and marked so, until Task 9 has real ones. Tests: `reads_the_answers_of_all_three`, `the_cache_is_counted_once`, `a_topic_with_other_capitals_is_ours`, `an_error_inside_a_success_is_an_error`, `each_sign_of_no_money_is_known`, `an_in_flight_402_is_a_short_wait`, `the_topics_keep_every_written_limit`.
 
@@ -191,10 +192,10 @@ Each is reviewed alone, and merged alone except 4 to 6: each of these has a pull
     | Came back | Money | The article |
     |---|---|---|
     | Complete, but does not fit, also `schema_enforcement_failed` | counts | Asked once more, then final |
-    | Cut or refused by the AI, also `max_tokens_exceeded` | counts | Final at once: it would happen again |
+    | Cut or refused by the AI, also `max_tokens_exceeded`, and `refusal` or `content_policy_violation` of OpenRouter | counts; without a reported use the reservation stays | Final at once: it would happen again |
     | 5xx, 408, `failed` or `error` inside an answer, time ran out, the app ended | the reservation stays | Unknown: see below |
     | No connection, 401, 429, no money, model gone | given back | Not counted, asked again later |
-    | Known refusal of the account or region: 403 for a country at OpenAI, `permission_error` at Anthropic, `subscription_sharing_user_not_eligible`, `subscription_sharing_invalid_user`, `chatpass_v2_scope_not_authorized`, `chatpass_v2_invalid_authorization_context` | given back | Not counted. The connection waits for the user |
+    | Known refusal of the account or region: 403 for a country at OpenAI, `permission_error` and `organization_on_hold` at Anthropic, `subscription_sharing_user_not_eligible`, `subscription_sharing_invalid_user`, `chatpass_v2_scope_not_authorized`, `chatpass_v2_invalid_authorization_context` | given back | Not counted. The connection waits for the user |
     | Any other 4xx | given back | Final, and nothing else stops |
 
   - **Unknown:** when `max_paid` is reached and one of the tries was unknown, the article is asked once more after a day, and then no more. A `last` in the future counts as passed. **The largest price of that** is 3 requests instead of 2, each of the largest size: with `gpt-6-luna` or Haiku 5.5 4.1 cents for an article instead of 2.7. With a model for 2 and 10 dollars that always thinks it is about 1.55 dollars instead of 1.04. The limit of the month holds in any case.

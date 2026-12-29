@@ -1,5 +1,6 @@
 //! feedstone's core: fetches feeds and pages, extracts clean articles and stores them.
 
+pub mod ai;
 pub mod blocks;
 pub mod catalogue;
 pub mod changes;

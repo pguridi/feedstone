@@ -27,7 +27,7 @@ const MAX_JSON_LD: usize = 1_000_000;
 /// How many values of one JSON-LD field are read, and how many bytes of each. A short reference can
 /// repeat a long value many times, so the size of the page does not limit the work.
 const MAX_VALUES: usize = 100;
-pub(super) const MAX_VALUE: usize = 10_000;
+pub(crate) const MAX_VALUE: usize = 10_000;
 /// How many elements are compared for one value, and how much of each is searched for its text, so
 /// nested elements stay cheap.
 const MAX_NODES: usize = 1_000;

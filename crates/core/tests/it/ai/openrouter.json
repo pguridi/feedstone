@@ -1,0 +1,496 @@
+{
+ "about": "Made from the documents of the provider on 2026-12-29, not recorded. Each entry names its page. Task 9 replaces them.",
+ "complete": {
+  "page": "https://openrouter.ai/docs/api/api-reference/chat/send-chat-completion-request",
+  "status": 200,
+  "body": {
+   "id": "gen-made-up",
+   "object": "chat.completion",
+   "model": "openai/gpt-6-luna",
+   "choices": [
+    {
+     "index": 0,
+     "finish_reason": "stop",
+     "message": {
+      "role": "assistant",
+      "content": "{\"topics\":[\"economy\",\"law\"],\"words\":\"bank, court\"}",
+      "refusal": null
+     }
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 4000,
+    "prompt_tokens_details": {
+     "cached_tokens": 3000,
+     "cache_write_tokens": 500
+    },
+    "completion_tokens": 60,
+    "completion_tokens_details": {
+     "reasoning_tokens": 0
+    },
+    "total_tokens": 4060,
+    "cost": 0.0001725,
+    "is_byok": false
+   }
+  }
+ },
+ "cut": {
+  "page": "https://openrouter.ai/docs/api_reference/errors-and-debugging",
+  "status": 200,
+  "body": {
+   "id": "gen-made-up",
+   "object": "chat.completion",
+   "model": "openai/gpt-6-luna",
+   "choices": [
+    {
+     "index": 0,
+     "finish_reason": "length",
+     "message": {
+      "role": "assistant",
+      "content": ""
+     }
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 4000,
+    "prompt_tokens_details": {
+     "cached_tokens": 3000,
+     "cache_write_tokens": 500
+    },
+    "completion_tokens": 60,
+    "completion_tokens_details": {
+     "reasoning_tokens": 0
+    },
+    "total_tokens": 4060,
+    "cost": 0.0001725,
+    "is_byok": false
+   }
+  }
+ },
+ "refused": {
+  "page": "https://openrouter.ai/docs/api_reference/errors-and-debugging",
+  "status": 200,
+  "body": {
+   "id": "gen-made-up",
+   "object": "chat.completion",
+   "model": "openai/gpt-6-luna",
+   "choices": [
+    {
+     "index": 0,
+     "finish_reason": "content_filter",
+     "message": {
+      "role": "assistant",
+      "content": null,
+      "refusal": "No."
+     }
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 4000,
+    "prompt_tokens_details": {
+     "cached_tokens": 3000,
+     "cache_write_tokens": 500
+    },
+    "completion_tokens": 60,
+    "completion_tokens_details": {
+     "reasoning_tokens": 0
+    },
+    "total_tokens": 4060,
+    "cost": 0.0001725,
+    "is_byok": false
+   }
+  }
+ },
+ "failed": {
+  "page": "https://openrouter.ai/docs/api_reference/errors-and-debugging",
+  "status": 200,
+  "body": {
+   "id": "gen-made-up",
+   "error": {
+    "code": 502,
+    "message": "made up",
+    "metadata": {
+     "error_type": "provider_unavailable"
+    }
+   }
+  }
+ },
+ "failed_beside_text": {
+  "page": "https://openrouter.ai/docs/api_reference/errors-and-debugging",
+  "status": 200,
+  "body": {
+   "id": "gen-made-up",
+   "object": "chat.completion",
+   "model": "openai/gpt-6-luna",
+   "choices": [
+    {
+     "index": 0,
+     "finish_reason": "error",
+     "message": {
+      "role": "assistant",
+      "content": "{\"topics\":[\"economy\",\"law\"],\"words\":\"bank, court\"}"
+     },
+     "error": {
+      "code": 502,
+      "message": "made up",
+      "metadata": {
+       "error_type": "provider_unavailable"
+      }
+     }
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 4000,
+    "prompt_tokens_details": {
+     "cached_tokens": 3000,
+     "cache_write_tokens": 500
+    },
+    "completion_tokens": 60,
+    "completion_tokens_details": {
+     "reasoning_tokens": 0
+    },
+    "total_tokens": 4060,
+    "cost": 0.0001725,
+    "is_byok": false
+   }
+  }
+ },
+ "cut_inside": {
+  "page": "https://openrouter.ai/docs/api_reference/errors-and-debugging",
+  "status": 200,
+  "body": {
+   "error": {
+    "code": 400,
+    "message": "made up",
+    "metadata": {
+     "error_type": "max_tokens_exceeded"
+    }
+   }
+  }
+ },
+ "refused_inside": {
+  "page": "https://openrouter.ai/docs/api_reference/errors-and-debugging",
+  "status": 200,
+  "body": {
+   "error": {
+    "code": 403,
+    "message": "made up",
+    "metadata": {
+     "error_type": "refusal"
+    }
+   }
+  }
+ },
+ "models": {
+  "page": "https://openrouter.ai/docs/guides/overview/models",
+  "status": 200,
+  "body": {
+   "data": [
+    {
+     "id": "openai/gpt-6-luna",
+     "name": "OpenAI: GPT-6 Luna",
+     "pricing": {
+      "prompt": "0.0000001",
+      "completion": "0.0000005",
+      "input_cache_read": "0.00000001",
+      "input_cache_write": "0.000000125"
+     },
+     "supported_parameters": [
+      "max_tokens",
+      "reasoning",
+      "structured_outputs"
+     ],
+     "reasoning": {
+      "mandatory": false,
+      "supported_efforts": [
+       "high",
+       "medium",
+       "low",
+       "none"
+      ]
+     }
+    },
+    {
+     "id": "made-up/peak",
+     "name": "Peak",
+     "pricing": {
+      "prompt": "0.00000028",
+      "completion": "0.00000042",
+      "request": "0.001",
+      "overrides": [
+       {
+        "utc_start": 30,
+        "utc_end": 1630,
+        "prompt": "0.00000028",
+        "completion": "0.00000042"
+       },
+       {
+        "utc_start": 1630,
+        "utc_end": 30,
+        "prompt": "0.0000003",
+        "completion": "0.00000021",
+        "request": "0.002"
+       },
+       {
+        "min_prompt_tokens": 50000,
+        "completion": "0.0000009"
+       },
+       {
+        "min_prompt_tokens": 200000,
+        "prompt": "0.000005",
+        "completion": "0.00002"
+       }
+      ]
+     },
+     "supported_parameters": [
+      "max_tokens",
+      "reasoning"
+     ],
+     "reasoning": {
+      "mandatory": true,
+      "supported_efforts": [
+       "high",
+       "low"
+      ]
+     }
+    },
+    {
+     "id": "openrouter/auto",
+     "name": "Auto",
+     "pricing": {
+      "prompt": "-1",
+      "completion": "-1"
+     },
+     "supported_parameters": [
+      "max_tokens"
+     ]
+    },
+    {
+     "id": "openai/gpt-4",
+     "name": "GPT-4",
+     "pricing": {
+      "prompt": "0.00003",
+      "completion": "0.00006",
+      "request": "0",
+      "image": "0"
+     },
+     "supported_parameters": [
+      "temperature",
+      "max_tokens"
+     ]
+    }
+   ]
+  }
+ },
+ "errors": {
+  "openrouter_credits": {
+   "page": "https://openrouter.ai/docs/api_reference/limits",
+   "status": 402,
+   "body": {
+    "error": {
+     "code": 402,
+     "message": "made up",
+     "metadata": {
+      "reason": "weight_exceeds_budget",
+      "limit_source": "openrouter_credits"
+     }
+    }
+   }
+  },
+  "openrouter_key_limit": {
+   "page": "https://openrouter.ai/docs/api_reference/errors-and-debugging",
+   "status": 403,
+   "body": {
+    "error": {
+     "code": 403,
+     "message": "made up",
+     "metadata": {
+      "limit_source": "openrouter_key_limit",
+      "resets_at": "2026-12-30T00:00:00.000Z"
+     }
+    }
+   }
+  },
+  "openrouter_guardrail_budget": {
+   "page": "https://openrouter.ai/docs/api_reference/errors-and-debugging",
+   "status": 403,
+   "body": {
+    "error": {
+     "code": 403,
+     "message": "made up",
+     "metadata": {
+      "limit_source": "openrouter_guardrail_budget",
+      "resets_at": "2026-12-30T00:00:00.000Z"
+     }
+    }
+   }
+  },
+  "openrouter_workspace_budget": {
+   "page": "https://openrouter.ai/docs/api_reference/errors-and-debugging",
+   "status": 403,
+   "body": {
+    "error": {
+     "code": 403,
+     "message": "made up",
+     "metadata": {
+      "limit_source": "openrouter_workspace_budget",
+      "resets_at": null
+     }
+    }
+   }
+  },
+  "payment_required": {
+   "page": "https://openrouter.ai/docs/api_reference/errors-and-debugging",
+   "status": 402,
+   "body": {
+    "error": {
+     "code": 402,
+     "message": "made up",
+     "metadata": {
+      "error_type": "payment_required"
+     }
+    }
+   }
+  },
+  "openrouter_in_flight_budget": {
+   "page": "https://openrouter.ai/docs/api_reference/limits",
+   "status": 402,
+   "body": {
+    "error": {
+     "code": 402,
+     "message": "made up",
+     "metadata": {
+      "reason": "in_flight_budget_exhausted",
+      "limit_source": "openrouter_in_flight_budget"
+     }
+    }
+   }
+  },
+  "openrouter_guardrail_rate_limit": {
+   "page": "https://openrouter.ai/docs/api_reference/limits",
+   "status": 429,
+   "body": {
+    "error": {
+     "code": 429,
+     "message": "made up",
+     "metadata": {
+      "limit_source": "openrouter_guardrail_rate_limit"
+     }
+    }
+   }
+  },
+  "flagged": {
+   "page": "https://openrouter.ai/docs/api_reference/errors-and-debugging",
+   "status": 403,
+   "body": {
+    "error": {
+     "code": 403,
+     "message": "made up",
+     "metadata": {
+      "reasons": [
+       "made up"
+      ],
+      "flagged_input": "made up",
+      "provider_name": "made up",
+      "model_slug": "made/up"
+     }
+    }
+   }
+  },
+  "region": {
+   "page": "https://openrouter.ai/docs/api_reference/errors-and-debugging",
+   "status": 403,
+   "body": {
+    "error": {
+     "code": 403,
+     "message": "made up"
+    }
+   }
+  },
+  "refusal": {
+   "page": "https://openrouter.ai/docs/api_reference/errors-and-debugging",
+   "status": 403,
+   "body": {
+    "error": {
+     "code": 403,
+     "message": "made up",
+     "metadata": {
+      "error_type": "refusal"
+     }
+    }
+   }
+  },
+  "content_policy_violation": {
+   "page": "https://openrouter.ai/docs/api_reference/errors-and-debugging",
+   "status": 403,
+   "body": {
+    "error": {
+     "code": 403,
+     "message": "made up",
+     "metadata": {
+      "error_type": "content_policy_violation"
+     }
+    }
+   }
+  },
+  "max_tokens_exceeded": {
+   "page": "https://openrouter.ai/docs/api_reference/errors-and-debugging",
+   "status": 400,
+   "body": {
+    "error": {
+     "code": 400,
+     "message": "made up",
+     "metadata": {
+      "error_type": "max_tokens_exceeded"
+     }
+    }
+   }
+  },
+  "authentication": {
+   "page": "https://openrouter.ai/docs/api_reference/errors-and-debugging",
+   "status": 401,
+   "body": {
+    "error": {
+     "code": 401,
+     "message": "made up",
+     "metadata": {
+      "error_type": "authentication"
+     }
+    }
+   }
+  },
+  "not_found": {
+   "page": "https://openrouter.ai/docs/api_reference/errors-and-debugging",
+   "status": 404,
+   "body": {
+    "error": {
+     "code": 404,
+     "message": "made up",
+     "metadata": {
+      "error_type": "not_found"
+     }
+    }
+   }
+  },
+  "timed out": {
+   "page": "https://openrouter.ai/docs/api_reference/errors-and-debugging",
+   "status": 408,
+   "body": {
+    "error": {
+     "code": 408,
+     "message": "made up"
+    }
+   }
+  },
+  "no provider": {
+   "page": "https://openrouter.ai/docs/api_reference/errors-and-debugging",
+   "status": 503,
+   "body": {
+    "error": {
+     "code": 503,
+     "message": "made up"
+    }
+   }
+  }
+ }
+}
