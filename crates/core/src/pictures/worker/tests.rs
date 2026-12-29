@@ -336,6 +336,7 @@ impl App {
             pace: pace.clone(),
             now: Box::new(move || Timestamp::now() + *clock.lock().unwrap()),
             places: Arc::default(),
+            left_alone: Mutex::default(),
         };
         let pictures = Pictures {
             tools: Arc::new(tools),
@@ -480,6 +481,13 @@ impl App {
             self.pictured(feed, &link, &picture, photo(n))
         };
         (0..count).map(one).collect()
+    }
+
+    /// Brings 20 newer articles, so that those before are no longer among the newest of the feed.
+    fn bury(&self, feed: Uuid, host: &str) {
+        for n in 0..20 {
+            self.article(feed, &format!("http://{host}/newer/{n}"), None);
+        }
     }
 
     /// The server of this feed wants an hour without requests.
@@ -1203,7 +1211,7 @@ async fn a_panic_in_a_decoder_costs_one_picture() {
     let room = Run::new(&app.pictures, &app.pictures.background)
         .unwrap()
         .room;
-    let mut asker = app.asker(&room, Uuid::now_v7());
+    let mut asker = app.asker(&room, app.follow("news.example"));
     let address = url("http://news.example/a.png");
     let panics: Make = |_| panic!("on purpose");
     let miss = asker.picture(&address, panics).await;
@@ -2355,7 +2363,7 @@ async fn what_has_left_the_view_is_forgotten() {
     for next in [20..21, 0..0] {
         let app = App::new().await;
         let feed = app.follow_with_icon("news.example").await;
-        let all = app.many(feed, "news.example", 21);
+        let all = app.many(feed, "news.example", 41);
         for n in 0..10 {
             app.web
                 .put(&format!("news.example/{n}.png"), photo(n).held());
@@ -2381,6 +2389,7 @@ async fn both_together_ask_for_a_picture_once() {
     let scrolls = async {
         // The background has it already.
         app.web.until_asked("news.example/7.png", 1).await;
+        app.bury(feed, "news.example");
         assert!(app.pictures.see(&all[7..]));
         let work = app.pictures.work_in_view(|| {
             told.fetch_add(1, Ordering::Relaxed);
@@ -2394,7 +2403,7 @@ async fn both_together_ask_for_a_picture_once() {
         assert_eq!(app.with_picture(&all[7..]), 1);
     };
     tokio::join!(app.work(), scrolls);
-    assert_eq!(app.web.asked().len(), 8);
+    assert_eq!(app.web.count("news.example/7.png"), 1);
     assert_eq!(told.into_inner(), 1, "the list hears of it soon");
 }
 
@@ -2408,13 +2417,15 @@ async fn the_background_does_not_ask_again_for_what_was_in_view() {
     let scrolls = async {
         app.web.until_asked("news.example/11.png", 1).await;
         let other = app.follow("other.example");
-        let old = app.many(other, "other.example", 1);
-        app.see(&[&all[..5], &old].concat()).await;
+        let old = app.many(other, "other.example", 21);
+        app.bury(feed, "news.example");
+        app.see(&[&all[..5], &old[..1]].concat()).await;
+        assert_eq!(app.with_picture(&all[..5]), 5);
         app.web.release();
     };
     tokio::join!(app.work(), scrolls);
     let mut asked = app.web.asked();
-    asked.retain(|one| one.starts_with("news.example/"));
+    asked.retain(|one| one.starts_with("news.example/") && one.ends_with(".png"));
     asked.sort();
     let count = asked.len();
     asked.dedup();
@@ -2432,6 +2443,8 @@ async fn in_a_full_minute_the_view_waits_and_the_background_goes_on() {
         assert_eq!(app.with_picture(&all), 20);
         assert_eq!(app.web.asked().len(), 20);
         app.wait(SignedDuration::from_mins(1));
+        // It sleeps for as long as the real clock says.
+        app.pictures.see(&all[..2]);
     };
     tokio::join!(app.see(&all[..2]), later);
     assert_eq!(app.with_picture(&all), 22);
@@ -2446,8 +2459,8 @@ async fn a_view_that_waits_for_the_next_minute_can_change() {
     app.fill_view(Uuid::from_u128(1), 200);
     let later = async {
         tokio::time::sleep(A_MOMENT).await;
-        assert!(!app.pictures.see(&all[1..2]), "one runs");
         app.wait(SignedDuration::from_mins(1));
+        assert!(!app.pictures.see(&all[1..2]), "one runs");
     };
     tokio::join!(app.see(&all[..1]), later);
     assert_eq!(app.web.asked(), ["news.example/1.png"]);
@@ -2478,7 +2491,7 @@ async fn the_day_of_the_view_holds_after_a_restart_and_is_its_own() {
 async fn calls_without_a_pause_ask_no_more_than_the_minute_allows() {
     let app = App::new().await;
     let feed = app.follow_with_icon("news.example").await;
-    let all = app.many(feed, "news.example", 100);
+    let all = app.many(feed, "news.example", 120);
     app.fill_view(Uuid::from_u128(1), 170);
     let calls = async {
         for n in 0..200 {
@@ -2498,18 +2511,17 @@ async fn calls_without_a_pause_ask_no_more_than_the_minute_allows() {
 async fn one_call_names_at_most_50_cards() {
     let app = App::new().await;
     let feed = app.follow_with_icon("news.example").await;
-    let all = app.many(feed, "news.example", 60);
-    app.see(&all).await;
+    let all = app.many(feed, "news.example", 80);
+    app.see(&all[..60]).await;
     assert_eq!(app.web.asked().len(), 50);
     assert_eq!(app.with_picture(&all[..50]), 50);
 }
 
-/// Each time the user rests, one more is asked: the first one of that feed.
 #[tokio::test]
 async fn a_broken_server_is_not_asked_for_all_that_is_in_view() {
     let app = App::new().await;
     let feed = app.follow_with_icon("news.example").await;
-    let all = app.many(feed, "news.example", 10);
+    let all = &app.many(feed, "news.example", 30)[..10];
     for n in 0..10 {
         app.web
             .put(&format!("news.example/{n}.png"), Reply::status(503));
@@ -2518,8 +2530,8 @@ async fn a_broken_server_is_not_asked_for_all_that_is_in_view() {
         app.see(&all[..1]).await;
     }
     assert_eq!(app.web.asked().len(), 1, "not again for scrolling back");
-    app.see(&all).await;
-    assert_eq!(app.web.asked().len(), 1);
+    app.see(all).await;
+    assert!(app.web.asked().is_empty(), "nor for the others");
     app.wait(SignedDuration::from_mins(61));
     app.web.put("news.example/0.png", photo(1));
     app.see(&all[..1]).await;
@@ -2530,9 +2542,9 @@ async fn a_broken_server_is_not_asked_for_all_that_is_in_view() {
 async fn a_pause_of_the_host_holds_for_what_is_in_view() {
     let app = App::new().await;
     let feed = app.follow_with_icon("news.example").await;
-    let all = app.many(feed, "news.example", 3);
+    let all = app.many(feed, "news.example", 23);
     app.pause(feed);
-    app.see(&all).await;
+    app.see(&all[..3]).await;
     assert!(app.web.asked().is_empty());
 }
 
@@ -2540,18 +2552,18 @@ async fn a_pause_of_the_host_holds_for_what_is_in_view() {
 async fn without_pictures_in_lists_scrolling_asks_nobody() {
     let app = App::new().await;
     let feed = app.follow_with_icon("news.example").await;
-    let all = app.many(feed, "news.example", 10);
+    let all = &app.many(feed, "news.example", 30)[..10];
     let off = Settings {
         list_pictures: false,
         ..Settings::default()
     };
-    assert!(app.pictures.see(&all));
+    assert!(app.pictures.see(all));
     let work = app.pictures.work_in_view(|| {
         app.store.save_settings(&off).unwrap();
     });
     assert!(work.await.is_ok());
     assert!((1..=3).contains(&app.web.asked().len()), "it stops");
-    app.see(&all).await;
+    app.see(all).await;
     assert!(app.web.asked().is_empty());
 }
 
@@ -2560,11 +2572,139 @@ async fn without_pictures_in_lists_scrolling_asks_nobody() {
 async fn a_view_that_was_given_up_holds_nobody_back() {
     let app = App::new().await;
     let feed = app.follow_with_icon("news.example").await;
-    let all = app.many(feed, "news.example", 5);
-    app.web.state().delay = Duration::from_millis(200);
-    assert!(app.pictures.see(&all));
+    let all = app.many(feed, "news.example", 25);
+    app.web.state().delay = Duration::from_millis(100);
+    assert!(app.pictures.see(&all[..5]));
     let given_up = tokio::time::timeout(A_MOMENT, app.pictures.work_in_view(|| ()));
     assert!(given_up.await.is_err());
     app.work().await;
+    assert_eq!(app.with_picture(&all[5..]), 20);
+}
+
+/// Other cards of the same silent host wait meanwhile, as in the list of one feed.
+#[tokio::test]
+async fn a_silent_host_delays_neither_the_next_screen_nor_the_background() {
+    let app = App::new().await;
+    let silent = app.follow_with_icon("silent.example").await;
+    let next = app.follow_with_icon("next.example").await;
+    let silent = app.many(silent, "silent.example", 25);
+    for n in 0..25 {
+        let picture = format!("silent.example/{n}.png");
+        app.web.put(&picture, photo(n).held());
+    }
+    let next = app.many(next, "next.example", 25);
+    let scrolls = async {
+        app.web.until_asked("silent.example", 1).await;
+        // Its 20 newest, while four cards in view still wait.
+        app.web.until_asked("next.example", 20).await;
+        assert!(!app.pictures.see(&next[..3]), "one runs");
+        app.web.until_asked("next.example", 23).await;
+        let start = Instant::now();
+        while app.with_picture(&next) < 23 {
+            assert!(start.elapsed() < Duration::from_secs(10), "they are stored");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(app.web.count("silent.example") <= 2);
+        app.web.release();
+    };
+    tokio::join!(app.see(&silent[..5]), app.work(), scrolls);
+    assert_eq!(app.with_picture(&silent[1..5]), 0, "forgotten");
+}
+
+/// Each rest is a run of its own, so the run cannot remember it.
+#[tokio::test]
+async fn a_host_that_has_too_much_to_do_is_left_alone_by_the_view_for_15_minutes() {
+    for status in [429, 500, 503] {
+        let app = App::new().await;
+        let feed = app.follow_with_icon("news.example").await;
+        let all = app.many(feed, "news.example", 30);
+        for n in 0..10 {
+            let picture = format!("news.example/{n}.png");
+            app.web.put(&picture, Reply::status(status));
+        }
+        for n in 0..10 {
+            app.see(&all[n..=n]).await;
+        }
+        assert_eq!(app.web.asked().len(), 1, "{status}");
+        app.wait(SignedDuration::from_mins(14));
+        app.see(&all[9..10]).await;
+        assert!(app.web.asked().is_empty(), "{status}");
+        app.work().await;
+        assert_eq!(
+            app.web.asked().len(),
+            20,
+            "the background has its own rules"
+        );
+        app.wait(SignedDuration::from_mins(2));
+        app.see(&all[9..10]).await;
+        assert_eq!(app.web.asked().len(), 1, "{status}");
+    }
+}
+
+/// The host that sent the request on is asked first the next time.
+#[tokio::test]
+async fn whoever_leads_to_such_a_host_is_left_alone_too() {
+    let app = App::new().await;
+    let feed = app.follow_with_icon("news.example").await;
+    let all = app.many(feed, "news.example", 22);
+    for n in 0..2 {
+        let to = Reply::to("http://busy.example/a.png");
+        app.web.put(&format!("news.example/{n}.png"), to);
+    }
+    app.web.put("busy.example/a.png", Reply::status(503));
+    for n in 0..2 {
+        app.see(&all[n..=n]).await;
+    }
+    assert_eq!(app.web.count("busy.example"), 1);
+}
+
+/// A page is there, and its picture would be next.
+#[tokio::test]
+async fn the_switch_and_a_feed_that_is_left_stop_the_next_request_of_a_job() {
+    for in_view in [true, false] {
+        for leaves in [true, false] {
+            let app = App::new().await;
+            let feed = app.follow_with_icon("news.example").await;
+            let page = Reply::page("<meta property=og:image content=/1.png>");
+            app.web.put("news.example/1", page.held());
+            app.web.put("news.example/1.png", photo(1));
+            let one = app.article(feed, "http://news.example/1", None);
+            if in_view {
+                app.bury(feed, "news.example");
+            }
+            let stops = async {
+                app.web.until_asked("news.example/1", 1).await;
+                if leaves {
+                    app.store.remove_feed(feed).unwrap();
+                } else {
+                    let off = Settings {
+                        list_pictures: false,
+                        ..Settings::default()
+                    };
+                    app.store.save_settings(&off).unwrap();
+                }
+                app.web.release();
+            };
+            if in_view {
+                let cards = [one];
+                tokio::join!(app.see(&cards), stops);
+            } else {
+                tokio::join!(app.work(), stops);
+            }
+            assert_eq!(app.web.asked(), ["news.example/1"], "{in_view} {leaves}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_same_screen_gets_its_pictures_when_it_is_told_again_after_being_offline() {
+    let app = App::new().await;
+    let feed = app.follow_with_icon("news.example").await;
+    let all = app.many(feed, "news.example", 25);
+    app.web.state().is_offline = true;
+    app.see(&all[..5]).await;
+    assert_eq!(app.with_picture(&all), 0);
+    app.web.state().is_offline = false;
+    app.see(&all[..5]).await;
     assert_eq!(app.with_picture(&all), 5);
 }

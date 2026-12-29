@@ -53,8 +53,8 @@ const TELL_IN_VIEW: Duration = Duration::from_millis(500);
 pub const MOST_IN_VIEW: usize = 50;
 /// The most requests for one article: its page and the picture there, or three pictures.
 const FOR_ARTICLE: usize = 3;
-/// How often to look whether the next minute has room for what is in view.
-const NEXT_MINUTE: Duration = Duration::from_secs(1);
+/// How long what is in view asks nothing of a host that had a problem and named no time.
+const LEFT_ALONE: SignedDuration = SignedDuration::from_mins(15);
 /// How long what failed is left alone while its card is in view.
 const VIEW_WAIT: SignedDuration = SignedDuration::from_hours(1);
 
@@ -100,6 +100,9 @@ struct Tools {
     pace: Arc<Pace>,
     now: Box<dyn Fn() -> Timestamp + Send + Sync>,
     places: Arc<Places>,
+    /// Until when what is in view asks nothing of a host, because it had a problem and named no time. Each rest is
+    /// a run, so a run cannot remember it.
+    left_alone: Mutex<HashMap<Host, Timestamp>>,
 }
 
 #[derive(Default)]
@@ -141,6 +144,7 @@ impl Pictures {
                 pace,
                 now: Box::new(Timestamp::now),
                 places: Arc::default(),
+                left_alone: Mutex::default(),
             }),
             background: Lane::new(false, TELL),
             in_view: Lane::new(true, TELL_IN_VIEW),
@@ -268,8 +272,22 @@ struct Taken {
     /// How many requests of all runs there are for each host.
     hosts: HashMap<Host, usize>,
     articles: HashSet<Uuid>,
-    /// Whether what is in view goes first now.
-    in_view: bool,
+    view_waits: ViewWaits,
+}
+
+/// What the background leaves to the pictures in view that wait to start.
+#[derive(PartialEq, Eq)]
+enum ViewWaits {
+    /// They wait for these hosts, for example because one is slow. Others are free.
+    For(HashSet<Host>),
+    /// As many run as may, so that the next one starts as soon as one ends.
+    ForAny,
+}
+
+impl Default for ViewWaits {
+    fn default() -> ViewWaits {
+        ViewWaits::For(HashSet::new())
+    }
 }
 
 impl Places {
@@ -278,10 +296,12 @@ impl Places {
     }
 
     /// Lets the background wait, or go on.
-    fn view_goes_first(&self, goes_first: bool) {
-        let went_first = std::mem::replace(&mut self.taken().in_view, goes_first);
+    fn view_waits(&self, waits: ViewWaits) {
+        let mut taken = self.taken();
         // Only then, because it wakes the caller too.
-        if went_first && !goes_first {
+        if taken.view_waits != waits {
+            taken.view_waits = waits;
+            drop(taken);
             self.changed.notify_waiters();
         }
     }
@@ -314,7 +334,7 @@ struct ViewFirst(Arc<Places>);
 
 impl Drop for ViewFirst {
     fn drop(&mut self) {
-        self.0.view_goes_first(false);
+        self.0.view_waits(ViewWaits::default());
     }
 }
 
@@ -516,8 +536,8 @@ impl Unreached {
 enum Blocked {
     /// By what another run does.
     ByOthers,
-    /// What was in view in the last minute was enough.
-    ByMinute,
+    /// What was in view in the last minute was enough, for so long.
+    ByMinute(SignedDuration),
 }
 
 /// A job that may start, with its place at the host that it asks first.
@@ -561,10 +581,9 @@ impl<'a> Run<'a> {
         })?;
         Ok(Run {
             room: Arc::new(Room {
-                pace: pictures.tools.pace.clone(),
+                tools: pictures.tools.clone(),
                 paused,
                 asked: Mutex::default(),
-                places: pictures.tools.places.clone(),
                 in_view: lane.in_view,
             }),
             began: pictures.tools.now(),
@@ -594,14 +613,7 @@ impl<'a> Run<'a> {
             }
         }
         let was_silent = self.is_silent(true);
-        let thumbnails = blocking(|| match self.lane.in_view {
-            true => {
-                let view = self.pictures.view().clone();
-                tools.store.jobs_in_view(&view, self.since(), tools.now())
-            }
-            false => tools.store.thumbnail_jobs(self.began, tools.now()),
-        })?;
-        let thumbnails = thumbnails.into_iter().map(Job::Thumbnail);
+        let thumbnails = blocking(|| self.thumbnails())?;
         self.do_all(thumbnails, teller).await?;
         // A refresh may have heard somebody while no job ended.
         blocking(|| self.settle(false))?;
@@ -616,26 +628,49 @@ impl<'a> Run<'a> {
         Ok(!asked.is_over && (is_called || is_back || asked.pages > before))
     }
 
+    fn thumbnails(&self) -> Result<impl Iterator<Item = Job> + use<>, StoreError> {
+        let Tools { store, .. } = &*self.pictures.tools;
+        let now = self.pictures.tools.now();
+        let jobs = if self.lane.in_view {
+            let view = self.pictures.view().clone();
+            store.jobs_in_view(&view, self.since(), now)?
+        } else {
+            store.thumbnail_jobs(self.began, now)?
+        };
+        Ok(jobs.into_iter().map(Job::Thumbnail))
+    }
+
+    /// Those that this run has not tried, in the order in which they start.
+    fn in_order(&self, jobs: impl Iterator<Item = Job>) -> VecDeque<(Option<Host>, Job)> {
+        let mut jobs: Vec<_> = jobs
+            .filter(|job| !self.tried.contains(&job.key()))
+            .map(|job| (job.first_host(), job))
+            .collect();
+        let calls = self.lane.calls();
+        jobs.sort_by_key(|(host, job)| {
+            (calls.was_silent(host), calls.failed.contains(&job.feed()))
+        });
+        jobs.into()
+    }
+
+    /// Whether the user looks at something else now, which this run can take up. Otherwise the next one does.
+    fn takes_view(&self) -> bool {
+        self.lane.in_view
+            && !self.was_offline
+            && !self.room.asked().is_over
+            && std::mem::take(&mut self.lane.calls().is_called)
+    }
+
     async fn do_all(
         &mut self,
         jobs: impl Iterator<Item = Job>,
         teller: &mut Teller<'_, impl Fn()>,
     ) -> Result<(), StoreError> {
-        let mut jobs: Vec<_> = jobs
-            .filter(|job| !self.tried.contains(&job.key()))
-            .map(|job| (job.first_host(), job))
-            .collect();
-        let Some((_, first)) = jobs.first() else {
+        let mut waiting = self.in_order(jobs);
+        let Some((_, first)) = waiting.front() else {
             return Ok(());
         };
         let is_icon = first.is_icon();
-        {
-            let calls = self.lane.calls();
-            jobs.sort_by_key(|(host, job)| {
-                (calls.was_silent(host), calls.failed.contains(&job.feed()))
-            });
-        }
-        let mut waiting = VecDeque::from(jobs);
         if !self.can_write {
             self.can_write = blocking(|| self.pictures.tools.can_write());
             if !self.can_write {
@@ -645,13 +680,17 @@ impl<'a> Run<'a> {
         }
         let mut running = JoinSet::new();
         let mut probes = PROBES;
-        let places = self.room.places.clone();
+        let places = self.pictures.tools.places.clone();
         let _first = self.lane.in_view.then(|| ViewFirst(places.clone()));
         loop {
             let mut changed = std::pin::pin!(places.changed.notified());
             // Before looking, so that no change is missed.
             changed.as_mut().enable();
             self.blocked = None;
+            // Also while requests for the view before still run, because one may take long.
+            if self.takes_view() {
+                waiting = self.in_order(blocking(|| self.thumbnails())?);
+            }
             // Before the next job: a timer is late by a moment, and one job after the other may end meanwhile.
             if teller.is_news && teller.next() <= Instant::now() {
                 teller.tell();
@@ -689,6 +728,18 @@ impl<'a> Run<'a> {
                     (job, found, article)
                 });
             }
+            if self.lane.in_view {
+                places.view_waits(match self.blocked {
+                    Some(Blocked::ByMinute(_)) => ViewWaits::default(),
+                    _ if running.len() >= AT_ONCE && !waiting.is_empty() => ViewWaits::ForAny,
+                    _ => ViewWaits::For(
+                        waiting
+                            .iter()
+                            .filter_map(|(host, _)| host.clone())
+                            .collect(),
+                    ),
+                });
+            }
             if running.is_empty() && is_silent && self.blocked.is_some() {
                 // Nobody was asked.
                 probes += 1;
@@ -700,6 +751,10 @@ impl<'a> Run<'a> {
                 }
                 return Ok(());
             }
+            let next_minute = match self.blocked {
+                Some(Blocked::ByMinute(wait)) => wait.unsigned_abs(),
+                _ => Duration::ZERO,
+            };
             tokio::select! {
                 ended = running.join_next(), if !running.is_empty() => {
                     // After a panic the job counts as tried, and the next run has it again. The article is free
@@ -713,9 +768,9 @@ impl<'a> Run<'a> {
                     }
                 }
                 () = sleep_until(teller.next().into()), if teller.is_news => teller.tell(),
-                () = changed, if self.blocked.is_some() => {}
-                () = self.lane.called.notified(), if self.blocked.is_some() => {}
-                () = sleep(NEXT_MINUTE), if self.blocked == Some(Blocked::ByMinute) => {}
+                () = changed, if self.blocked == Some(Blocked::ByOthers) => {}
+                () = self.lane.called.notified(), if self.lane.in_view || self.blocked.is_some() => {}
+                () = sleep(next_minute), if !next_minute.is_zero() => {}
             }
             if let Some(error) = self.room.asked().error.take() {
                 return Err(error);
@@ -784,7 +839,7 @@ impl<'a> Run<'a> {
         let is_thumbnail = matches!(waiting.front(), Some((_, Job::Thumbnail(_))));
         // New feeds get their icon before that.
         let mut is_over = self.room.asked().is_over || is_thumbnail && self.lane.calls().is_called;
-        if !is_over && !self.lane.in_view && places.taken().in_view {
+        if !is_over && !self.lane.in_view && places.taken().view_waits == ViewWaits::ForAny {
             // It is woken for each picture meanwhile, so it reads nothing before this.
             self.blocked = Some(Blocked::ByOthers);
             return Ok(None);
@@ -800,17 +855,15 @@ impl<'a> Run<'a> {
         if self.lane.in_view {
             // For all that run too, so that none has to stop in the middle.
             let requests = FOR_ARTICLE * (running + 1);
-            let has_room = store.has_minute_for(requests, self.pictures.tools.now())?;
-            places.view_goes_first(has_room);
-            if !has_room {
-                self.blocked = Some(Blocked::ByMinute);
+            if let Some(wait) = store.wait_in_view(requests, self.pictures.tools.now())? {
+                self.blocked = Some(Blocked::ByMinute(wait));
                 return Ok(None);
             }
         }
         let mut at = 0;
         while let Some((host, job)) = waiting.get(at) {
             // Only looked at here: whoever gives something back wakes this run too, which would never end.
-            if (job.article()).is_some_and(|one| places.taken().articles.contains(&one)) {
+            if self.is_for_others(host.as_ref(), job) {
                 self.blocked = Some(Blocked::ByOthers);
                 at += 1;
                 continue;
@@ -849,17 +902,25 @@ impl<'a> Run<'a> {
             let Some((_, job)) = waiting.remove(at) else {
                 break;
             };
-            // The user may have left the feed since the list was made.
-            if store.follows(job.feed())? {
-                self.tried.insert(job.key());
-                return Ok(Some(Next {
-                    job,
-                    place,
-                    article: article.flatten(),
-                }));
-            }
+            self.tried.insert(job.key());
+            return Ok(Some(Next {
+                job,
+                place,
+                article: article.flatten(),
+            }));
         }
         Ok(None)
+    }
+
+    /// Whether another run has the article, or goes first at the host.
+    fn is_for_others(&self, host: Option<&Host>, job: &Job) -> bool {
+        let taken = self.pictures.tools.places.taken();
+        let is_wanted = match &taken.view_waits {
+            ViewWaits::For(hosts) => host.is_some_and(|host| hosts.contains(host)),
+            ViewWaits::ForAny => true,
+        };
+        !self.lane.in_view && is_wanted
+            || (job.article()).is_some_and(|article| taken.articles.contains(&article))
     }
 
     fn end(
@@ -944,15 +1005,38 @@ impl Tools {
     fn now(&self) -> Timestamp {
         (self.now)()
     }
+
+    fn left_alone(&self) -> MutexGuard<'_, HashMap<Host, Timestamp>> {
+        self.left_alone
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What is in view asks nothing of the host of this address for a while. Not needed when it wants a pause
+    /// itself.
+    fn leave_alone(&self, url: &Url) {
+        let now = self.now();
+        let mut hosts = self.left_alone();
+        hosts.retain(|_, until| *until > now);
+        if !self.pace.is_paused(url, None) {
+            hosts.insert(Host::of(url), now + LEFT_ALONE);
+        }
+    }
+
+    fn is_left_alone(&self, host: &Host) -> bool {
+        let now = self.now();
+        let hosts = self.left_alone();
+        // The clock may have been ahead.
+        (hosts.get(host)).is_some_and(|&until| until > now && until <= now + LEFT_ALONE)
+    }
 }
 
 /// Who may be asked in a run.
 struct Room {
-    pace: Arc<Pace>,
+    tools: Arc<Tools>,
     /// The hosts of feeds whose servers wanted a pause, maybe before the app started.
     paused: HashSet<Host>,
     asked: Mutex<Asked>,
-    places: Arc<Places>,
     /// Whether it is that of what is in view, which has its own limits.
     in_view: bool,
 }
@@ -1021,7 +1105,7 @@ impl Drop for Place {
         if let Some(host) = self.room.asked().hosts.get_mut(&self.host) {
             host.running -= 1;
         }
-        let places = &self.room.places;
+        let places = &self.room.tools.places;
         let mut taken = places.taken();
         if let Some(running) = taken.hosts.get_mut(&self.host) {
             *running -= 1;
@@ -1041,7 +1125,7 @@ impl Room {
 
     fn stop(&self) {
         self.asked().is_over = true;
-        self.places.changed.notify_waiters();
+        self.tools.places.changed.notify_waiters();
     }
 
     /// Ends the run with an error of the database.
@@ -1056,7 +1140,8 @@ impl Room {
             || asked.full_feeds.contains(&feed)
             || !is_icon && (asked.is_day_full || asked.full_hosts.contains(host))
             || self.paused.contains(host)
-            || self.pace.is_host_paused(host, None)
+            || self.tools.pace.is_host_paused(host, None)
+            || self.in_view && self.tools.is_left_alone(host)
             || (asked.hosts.get(host)).is_some_and(|host| host.is_closed_for(feed))
     }
 
@@ -1067,7 +1152,7 @@ impl Room {
         }
         let state = asked.hosts.entry(host.clone()).or_default();
         let most = if state.has_answered { FOR_HOST } else { 1 };
-        let mut taken = self.places.taken();
+        let mut taken = self.tools.places.taken();
         let of_all = taken.hosts.get(host).copied().unwrap_or(0);
         if state.running >= most {
             return Err(Closed::Now);
@@ -1086,7 +1171,7 @@ impl Room {
     /// Waits for a place. `None` when there is none in this run.
     async fn wait(self: &Arc<Self>, host: &Host, feed: Uuid, is_icon: bool) -> Option<Place> {
         loop {
-            let mut changed = std::pin::pin!(self.places.changed.notified());
+            let mut changed = std::pin::pin!(self.tools.places.changed.notified());
             // Before looking, so that no change is missed.
             changed.as_mut().enable();
             match self.place(host, feed, is_icon) {
@@ -1343,7 +1428,7 @@ impl Asker {
             false => None,
         };
         // It may have said so while this waited.
-        if pace.is_paused(url, None) {
+        if pace.is_paused(url, None) || self.room.in_view && self.tools.is_left_alone(&host) {
             return Err(Miss::PutOff);
         }
         let counted = blocking(|| self.start(url, max_bytes as u64));
@@ -1373,6 +1458,10 @@ impl Asker {
             Ok(answer) => {
                 pace.heard(url, &answer, began);
                 pace.heard_from_outside();
+                if matches!(answer.status, 429 | 500..) {
+                    self.tools.leave_alone(url);
+                    self.tools.leave_alone(&answer.final_url);
+                }
                 match answer.status {
                     200..=299 => (Ok(answer), Heard::Answer),
                     429 => {
@@ -1403,9 +1492,14 @@ impl Asker {
         answer
     }
 
-    /// Writes the request down, or notes what is full.
+    /// Writes the request down, or notes what is full. The user may have turned off the pictures or left the feed
+    /// since the job began.
     fn start(&self, url: &Url, most: u64) -> Result<Option<i64>, StoreError> {
         let (store, now) = (&self.tools.store, self.tools.now());
+        let is_off = !self.is_icon && !store.settings()?.list_pictures;
+        if is_off || !store.follows(self.feed)? {
+            return Ok(None);
+        }
         let purpose = match url.host_str() {
             Some(host) if self.room.in_view => Purpose::InView(host),
             Some(host) if !self.is_icon => Purpose::Background(host),

@@ -652,7 +652,7 @@
     },
     "list_pictures": {
       "title": "Imagens nas listas",
-      "text": "O feedstone as carrega quando verifica suas fontes e guarda cópias pequenas neste computador. As de artigos mais antigos são carregadas quando você chega até eles, e então os sites deles podem ficar sabendo."
+      "text": "O feedstone carrega as dos artigos mais novos e as dos salvos quando verifica suas fontes, e deixa cópias pequenas neste computador. As de outros artigos são carregadas quando você chega até eles, e então os sites deles podem ficar sabendo."
     },
     "interval": {
       "title": "Com que frequência verificar",

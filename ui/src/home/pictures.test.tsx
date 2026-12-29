@@ -380,6 +380,16 @@ describe("cards in view", () => {
     expect(seen).toHaveBeenCalledTimes(3);
   });
 
+  test("are told again when the network is back", async () => {
+    const { seen } = await looking(manyCards(500));
+    await rest();
+    const before = last(seen);
+    act(() => void window.dispatchEvent(new Event("online")));
+    await rest();
+    expect(seen).toHaveBeenCalledTimes(2);
+    expect(last(seen)).toEqual(before);
+  });
+
   test("that cannot be asked for leave the list as it is", async () => {
     await looking(manyCards(500), { picturesInView: () => Promise.reject("storage") });
     await rest();
@@ -434,7 +444,7 @@ describe("the switch", () => {
     expect(thumbnails().length).toBeGreaterThan(0);
     await user.click(settings());
     expect(box()).toBeChecked();
-    expect(box()).toHaveAccessibleDescription(/older articles.*sites can learn/i);
+    expect(box()).toHaveAccessibleDescription(/newest and the saved articles when it checks.*other articles.*sites can learn/i);
     await user.click(box());
     await user.click(goHome());
     await screen.findAllByRole("listitem");
