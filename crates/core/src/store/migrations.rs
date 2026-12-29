@@ -27,6 +27,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("sql/012_stopped.sql"),
     include_str!("sql/013_versions.sql"),
     include_str!("sql/014_pictures.sql"),
+    include_str!("sql/015_owners.sql"),
 ];
 
 /// How many backups are kept.
@@ -209,7 +210,7 @@ mod tests {
     /// migration, and write a new one. A new migration adds its own line.
     #[test]
     fn a_released_migration_never_changes() {
-        let released: [u64; 14] = [
+        let released: [u64; 15] = [
             0x68f0_de12_69c5_940e,
             0x8818_3723_8495_ef9f,
             0x3013_80b5_d12a_35c8,
@@ -224,6 +225,7 @@ mod tests {
             0x6def_ab77_dcc3_091c,
             0x04ac_c874_97cb_9f82,
             0xe052_e012_5812_5048,
+            0xa929_b950_f671_1e11,
         ];
         let hashes: Vec<_> = MIGRATIONS.iter().map(|sql| fingerprint(sql)).collect();
         assert_eq!(hashes, released);
@@ -432,6 +434,43 @@ mod tests {
             (state.etag, state.last_modified, state.failures),
             (None, None, 3)
         );
+    }
+
+    /// Whichever statement it comes in, and also when the disk is full there.
+    #[test]
+    fn a_migration_to_015_that_ends_early_leaves_the_library_as_it_was() {
+        let old = Old::new();
+        drop(Store::open_with(&old.path, &MIGRATIONS[..14]).unwrap());
+        let conn = Connection::open(&old.path).unwrap();
+        let noted = "UPDATE feed SET new_owner_at = '2026-01-02T03:04:05.000000000Z'";
+        conn.execute(noted, []).unwrap();
+        let before = state_of(&conn);
+        assert_eq!(before.0, 14);
+        let sql = MIGRATIONS[14];
+        let insert = sql.find("INSERT").unwrap();
+        // The file may not grow by a single page.
+        let full_disk = "PRAGMA max_page_count = 1;";
+        for end in [
+            [&sql[..insert], " CREATE "].concat(),
+            [sql, " CREATE "].concat(),
+            [full_disk, sql].concat(),
+        ] {
+            let mut migrations = MIGRATIONS[..14].to_vec();
+            migrations.push(&end);
+            assert!(Store::open_with(&old.path, &migrations).is_err());
+            assert_eq!(state_of(&conn), before);
+        }
+        let store = Store::open(&old.path).unwrap();
+        let owners = "SELECT count(*) FROM feed_owner WHERE may_hide_others";
+        let owners: u32 = store
+            .conn()
+            .query_row(owners, [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(owners, 1);
+        // An app that does not know the migration leaves the library alone.
+        drop(store);
+        let older = Store::open_with(&old.path, &MIGRATIONS[..14]);
+        assert!(matches!(older, Err(StoreError::TooNew)));
     }
 
     /// With an article and a feed from each version that people have: nobody's picture stands anywhere yet.

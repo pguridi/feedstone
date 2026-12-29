@@ -140,6 +140,12 @@ fn merge_feeds(tx: &Transaction, feed: Uuid, other: Uuid) -> Result<(), StoreErr
          FROM feed AS old WHERE old.id = ?1 AND new.id = ?2",
         params![Id(feed), Id(other)],
     )?;
+    tx.execute(
+        "INSERT INTO feed_owner (feed_id, since, may_hide_others)
+         SELECT ?2, since, may_hide_others FROM feed_owner WHERE feed_id = ?1
+         ON CONFLICT DO UPDATE SET may_hide_others = max(may_hide_others, excluded.may_hide_others)",
+        params![Id(feed), Id(other)],
+    )?;
     // With two values, `max` and `min` are null when one of them is. Without `added_at`, a feed is
     // from before that was stored.
     tx.execute(

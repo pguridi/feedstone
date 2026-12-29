@@ -13,7 +13,7 @@ use url::Url;
 use uuid::Uuid;
 
 use super::address::{followed, is_followed};
-use super::articles::{ContentSource, PicturesOf, is_from_old_owner};
+use super::articles::{ContentSource, PicturesOf, Version, is_from_old_owner};
 use super::feeds::{FeedError, allowed_hosts, is_at_home, shown_site};
 use super::stopped::MONTH;
 use super::{
@@ -466,8 +466,7 @@ impl Store {
             count += usize::from(has_file);
             let is_old = made_at.is_none_or(|at| at < before) && worth(&article) == 0;
             if is_old || (has_file && count > most) {
-                tx.prepare_cached("DELETE FROM thumbnail WHERE article_id = ?1 AND source = ?2")?
-                    .execute(params![Id(article), source])?;
+                forget(&tx, article, source)?;
             }
         }
         let left = files(&tx)?;
@@ -633,6 +632,27 @@ pub(super) fn words_moved(tx: &Transaction, article: Uuid) -> rusqlite::Result<u
          ))",
     )?
     .execute([Id(article)])
+}
+
+/// Whether two texts of an article name the same pictures, so that the list may go on showing the one it has.
+pub(super) fn names_same(a: &Version, b: &Version) -> bool {
+    let named = |version: &Version| {
+        let image = version.metadata.image.as_ref();
+        let in_text = first_images(&version.content.blocks, IN_TEXT);
+        let in_text: Vec<_> = in_text.into_iter().cloned().collect();
+        (image.map(|image| image.value.clone()), in_text)
+    };
+    named(a) == named(b)
+}
+
+/// Forgets the picture of one source.
+pub(super) fn forget(
+    tx: &Transaction,
+    article: Uuid,
+    source: ContentSource,
+) -> rusqlite::Result<usize> {
+    tx.prepare_cached("DELETE FROM thumbnail WHERE article_id = ?1 AND source = ?2")?
+        .execute(params![Id(article), source])
 }
 
 /// Forgets the picture of an article's former page, unless the new one names the same.

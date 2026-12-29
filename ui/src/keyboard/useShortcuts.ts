@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent } from "react";
 import type { Commands } from "../commands/commands";
-import { belongsToFocus, pressedShortcut } from "./shortcuts";
+import { shortcutFor } from "./shortcuts";
 
 /** The key that opens the menu, where every other one can be looked up. */
 export const MENU_KEY = "mod+k";
@@ -8,10 +8,8 @@ export const MENU_KEY = "mod+k";
 /** Runs commands by their keys, wherever the focus is. */
 export function useShortcuts(commands: Commands, openMenu: () => void) {
   const press = useEffectEvent((event: KeyboardEvent) => {
-    // A panel or menu that closes with Escape has already handled it.
-    if (event.defaultPrevented || event.isComposing) return;
-    const shortcut = pressedShortcut(event);
-    if (!shortcut || belongsToFocus(event.target, shortcut)) return;
+    const shortcut = shortcutFor(event);
+    if (!shortcut) return;
     if (shortcut === MENU_KEY) {
       event.preventDefault();
       openMenu();

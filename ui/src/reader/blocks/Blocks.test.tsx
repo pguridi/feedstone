@@ -113,7 +113,7 @@ test("a link opens by its number and has no address of its own", async () => {
   const element = screen.getByRole("link", { name: "second" });
   expect(element).not.toHaveAttribute("href");
   await userEvent.click(element);
-  expect(openLink).toHaveBeenLastCalledWith("a1", 1, links[1]);
+  expect(openLink).toHaveBeenLastCalledWith("a1", 1, links[1], null);
   element.focus();
   await userEvent.keyboard("{Enter}");
   expect(openLink).toHaveBeenCalledTimes(2);
@@ -222,7 +222,7 @@ test("Enter on a link whose address is not the one shown first shows it", async 
   expect(fireEvent.keyDown(first, { key: "Enter", repeat: true })).toBe(false);
   expect(openLink).not.toHaveBeenCalled();
   fireEvent.keyDown(first, { key: "Enter" });
-  expect(openLink).toHaveBeenCalledExactlyOnceWith("a1", 0, links[0]);
+  expect(openLink).toHaveBeenCalledExactlyOnceWith("a1", 0, links[0], null);
 });
 
 test("a link without visible text is not a stop for the keyboard", async () => {

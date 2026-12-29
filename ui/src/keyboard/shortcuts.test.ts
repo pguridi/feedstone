@@ -19,6 +19,7 @@ test.each([
   ["enter", "↵", "Enter"],
   ["escape", "Esc", "Esc"],
   ["alt+arrowup", "⌥↑", "Alt+↑"],
+  ["shift+n", "⇧N", "Shift+N"],
 ])("%s is shown for the platform", (shortcut, mac, other) => {
   const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
   expect(shortcutLabel(shortcut)).toBe(mac);

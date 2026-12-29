@@ -502,7 +502,7 @@ test("what is not known or has the wrong type is left out, and the rest is shown
   expect(screen.getByRole("article")).not.toHaveTextContent(/Invalid|object|NaN|Updated|Image not available/);
   // A position that is left out must not move the ones after it: the number is what gets opened.
   await userEvent.click(screen.getByRole("link", { name: "go" }));
-  expect(openLink).toHaveBeenCalledWith("a1", 1, url);
+  expect(openLink).toHaveBeenCalledWith("a1", 1, url, null);
 });
 
 test("an article that cannot be drawn says so, with the ways out still working", async () => {

@@ -8,7 +8,7 @@ export function shortcutLabel(shortcut: Shortcut): string {
   const mac = isMac();
   const names: Record<string, string> = {
     escape: "Esc", arrowup: "↑", arrowdown: "↓",
-    ...(mac ? { mod: "⌘", alt: "⌥", enter: "↵" } : { mod: "Ctrl", alt: "Alt", enter: "Enter" }),
+    ...(mac ? { mod: "⌘", alt: "⌥", shift: "⇧", enter: "↵" } : { mod: "Ctrl", alt: "Alt", shift: "Shift", enter: "Enter" }),
   };
   return shortcut
     .split("+")
@@ -24,6 +24,14 @@ export function pressedShortcut(event: Pick<KeyboardEvent, "key" | "altKey" | "c
   const [mod, other] = isMac() ? [event.metaKey, event.ctrlKey] : [event.ctrlKey, event.metaKey];
   if (event.altKey || other) return null;
   return (mod ? "mod+" : "") + (event.shiftKey && !isSign(event.key) ? "shift+" : "") + event.key.toLowerCase();
+}
+
+/** The shortcut that a key press means for the app. Null when something else has used it or needs it. */
+export function shortcutFor(event: KeyboardEvent): Shortcut | null {
+  // A panel or menu that closes with Escape has already handled it.
+  if (event.defaultPrevented || event.isComposing) return null;
+  const shortcut = pressedShortcut(event);
+  return shortcut && !belongsToFocus(event.target, shortcut) ? shortcut : null;
 }
 
 /** Whether a key pressed here belongs to what has the focus, such as a field, a menu or a button. */

@@ -1,6 +1,7 @@
 //! The commands of the contract. They check what the UI sends, and answer with data or a code.
 
 use feedstone_core::{
+    changes::Comparison,
     home::Cursor,
     search::Query,
     settings::{Interval, Settings},
@@ -13,7 +14,7 @@ use crate::{
     api::{
         ArticleView, CardPictures, Catalogue, DoneAll, ErrorCode, ExportReport, FeedInfo, Home,
         ImportReport, ListId, ListPage, LookEntry, Page, Podcast, Replaced, Replacement,
-        SearchPage, TreeNode, Unread, UpdateError, UpdateInfo,
+        SearchPage, TreeNode, Unread, UpdateError, UpdateInfo, VersionInfo,
     },
     backend::{Connection, backend, local_day, parse_id, parse_list, parse_optional_id},
     changes::{self, News},
@@ -67,6 +68,38 @@ pub async fn open_article<R: Runtime>(
 }
 
 #[tauri::command(async)]
+pub fn article_versions<R: Runtime>(app: AppHandle<R>, id: String) -> Answer<Vec<VersionInfo>> {
+    backend(&app)?.article_versions(&id)
+}
+
+#[tauri::command(async)]
+pub fn open_version<R: Runtime>(
+    app: AppHandle<R>,
+    id: String,
+    version: String,
+) -> Answer<ArticleView> {
+    backend(&app)?.open_version(&id, &version)
+}
+
+/// Without `from` or `to`, that is the text which is shown.
+#[tauri::command]
+pub async fn compare_versions<R: Runtime>(
+    app: AppHandle<R>,
+    id: String,
+    from: Option<String>,
+    to: Option<String>,
+) -> Answer<Comparison> {
+    let versions = [from.as_deref(), to.as_deref()];
+    backend(&app)?.compare_versions(&id, versions).await
+}
+
+#[tauri::command(async)]
+pub fn show_newest<R: Runtime>(app: AppHandle<R>, id: String) -> Answer<()> {
+    let id = parse_id(&id)?;
+    backend(&app)?.change(|store| store.show_newest(id))
+}
+
+#[tauri::command(async)]
 pub fn set_done<R: Runtime>(app: AppHandle<R>, id: String, done: bool) -> Answer<()> {
     Ok(backend(&app)?.store.set_done(parse_id(&id)?, done)?)
 }
@@ -87,8 +120,9 @@ pub fn open_link<R: Runtime>(
     article_id: String,
     link: usize,
     url: String,
+    version: Option<String>,
 ) -> Answer<()> {
-    backend(&app)?.open_link(&article_id, link, &url)
+    backend(&app)?.open_link(&article_id, version.as_deref(), link, &url)
 }
 
 #[tauri::command(async)]

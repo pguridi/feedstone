@@ -29,6 +29,11 @@
   --field: #8a949e;
   --ring: #2f4bc7;
   --sidebar: #f3f5f7;
+  /* Between two versions of an article. */
+  --removed: #8f1d14;
+  --removed-soft: #fbe9e7;
+  --added: #0b5d34;
+  --added-soft: #e0f3e8;
 }
 
 .dark {
@@ -53,6 +58,10 @@
   --field: #66717d;
   --ring: #93a6ff;
   --sidebar: #161a20;
+  --removed: #ffb4ab;
+  --removed-soft: #452523;
+  --added: #93e0b3;
+  --added-soft: #19382a;
 }
 
 @theme inline {
@@ -73,6 +82,10 @@
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
+  --color-removed: var(--removed);
+  --color-removed-soft: var(--removed-soft);
+  --color-added: var(--added);
+  --color-added-soft: var(--added-soft);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-field: var(--field);

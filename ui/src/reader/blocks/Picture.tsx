@@ -15,12 +15,12 @@ const shapeOf = ({ naturalWidth: width, naturalHeight: height }: HTMLImageElemen
 
 /** A frame of 3 by 2 until the image is there, or for good when it is missing. */
 export function Picture({ src, alt, caption }: { src: string; alt: string; caption: Inline[] }) {
-  const { id, images, keepPlace } = useArticle();
+  const { id, version, images, keepPlace } = useArticle();
   /** The address that failed. After a change of the article, the image can have another one. */
   const [failed, setFailed] = useState<string>();
   const [shape, setShape] = useState<ReturnType<typeof shapeOf>>();
   const position = images.get(src);
-  const address = position === undefined ? undefined : imageAddress(id, position, src);
+  const address = position === undefined ? undefined : imageAddress(id, position, src, version);
 
   const onLoad = ({ currentTarget }: SyntheticEvent<HTMLImageElement>) => {
     if (currentTarget.naturalHeight === 0) return;
