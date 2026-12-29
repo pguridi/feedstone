@@ -8,7 +8,7 @@ use url::Url;
 use uuid::Uuid;
 
 use super::feeds::{
-    allowed_hosts, chosen_name, is_at_home, is_private, private_page, shown_site,
+    allowed_hosts, chosen_name, fill_site, is_at_home, is_private, private_page, shown_site,
     start_subscription, title_of,
 };
 use super::forest::{Forest, What};
@@ -547,7 +547,7 @@ impl<'a> Import<'a> {
                 .execute(params![Id(id), url, site])?;
         }
         self.known.insert(&feed.url, id);
-        if !start_subscription(self.tx, id)? {
+        if !start_subscription(self.tx, id, feed.site.as_ref())? {
             self.added.present += 1;
             return Ok((id, false));
         }
@@ -562,9 +562,7 @@ impl<'a> Import<'a> {
         for place in self.removed.remove(&id).unwrap_or_default() {
             self.forest.forget(place);
         }
-        self.tx
-            .prepare_cached("UPDATE feed SET site = ?2 WHERE id = ?1 AND site IS NULL")?
-            .execute(params![Id(id), site])?;
+        fill_site(self.tx, id, site)?;
         // Otherwise all its articles would be indexed again for nothing.
         if title != Some(title_of(self.tx, id)?) {
             search::renamed(self.tx, id)?;
