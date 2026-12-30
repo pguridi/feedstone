@@ -88,6 +88,8 @@ struct Heard {
     paid: u64,
     running: usize,
     most_at_once: usize,
+    /// Until this ends, nothing is answered.
+    is_held: bool,
 }
 
 impl Server {
@@ -158,6 +160,9 @@ async fn serve(
         reply
     };
     tokio::time::sleep(reply.after).await;
+    while state.lock().unwrap().is_held {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
     state.lock().unwrap().running -= 1;
     let end = if reply.is_cut { 10 } else { 0 };
     let answer = format!(
@@ -2494,10 +2499,8 @@ async fn tries_of_the_user_do_not_lengthen_the_wait_of_the_background() {
 
 /// Asks for these one after the other while both places are taken, and tells the order in which they were sent.
 async fn order_of(w: &World, jobs: Vec<(String, bool)>) -> Vec<String> {
-    w.server.says(Reply {
-        after: Duration::from_millis(300),
-        ..good()
-    });
+    w.server.says(good());
+    w.server.state.lock().unwrap().is_held = true;
     let mut asked = vec![
         w.start(labels(w.story("first"))),
         w.start(labels(w.story("second"))),
@@ -2516,6 +2519,7 @@ async fn order_of(w: &World, jobs: Vec<(String, bool)>) -> Vec<String> {
         after: Duration::from_millis(2),
         ..good()
     });
+    w.server.state.lock().unwrap().is_held = false;
     for one in asked {
         assert_eq!(one.await.unwrap(), law());
     }
