@@ -1110,6 +1110,7 @@ pub(super) fn replace(tx: &Transaction, article: Uuid, other: Uuid) -> rusqlite:
     }
     let was_saved = is_saved(tx, article).optional()?.unwrap_or(false);
     states::keep_news(tx, article, story)?;
+    super::server_items::hand_over(tx, article, other)?;
     hand_over(tx, article, story)?;
     if was_saved {
         // The text that was saved stays behind, and this one stands for it now.

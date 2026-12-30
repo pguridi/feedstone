@@ -7,8 +7,9 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use uuid::Uuid;
 
 use super::lists::came_back;
-use super::{Id, Store, StoreError, Time, merge, or_missing, readable, versions};
+use super::{Id, Store, StoreError, Time, merge, or_missing, readable, server_items, versions};
 use crate::extract::metadata::{Metadata, date_of};
+use crate::sync::protocol::Mark as ServerMark;
 
 /// What was published longer than this before its feed was added is no news.
 const NEWS: SignedDuration = SignedDuration::from_hours(7 * 24);
@@ -19,6 +20,16 @@ struct State {
     read_at: Option<Timestamp>,
     done_at: Option<Timestamp>,
     saved_at: Option<Timestamp>,
+}
+
+impl State {
+    /// What a sync server is told. It knows nothing of "done", which is read for it.
+    fn has(&self, mark: ServerMark) -> bool {
+        match mark {
+            ServerMark::Read => self.read_at.is_some() || self.done_at.is_some(),
+            ServerMark::Saved => self.saved_at.is_some(),
+        }
+    }
 }
 
 impl Store {
@@ -49,42 +60,63 @@ impl Store {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // Those of a story belong to the article that stands for it.
         let id = merge::lead(&tx, id)?;
-        let now = by_hand(Timestamp::now());
-        let mut is_damaged = false;
-        let before = tx
-            .prepare_cached(
-                "SELECT read_at, done_at, saved_at
+        let (before, after) = change_one(&tx, id, true, change)?;
+        for mark in ServerMark::ALL {
+            let (was_set, is_set) = (before.has(mark), after.has(mark));
+            // Opened again: the server may have it as unread since then.
+            let is_opened = mark == ServerMark::Read && after.read_at > before.read_at;
+            if was_set != is_set || is_opened {
+                server_items::changed(&tx, &[id], mark, is_set, was_set != is_set)?;
+            }
+        }
+        Ok(tx.commit()?)
+    }
+}
+
+/// Reads and then changes the states of an article that stands for its story. `is_by_user` is false for what a sync
+/// server says: then nobody saw the text that is shown here.
+fn change_one(
+    tx: &Transaction,
+    id: Uuid,
+    is_by_user: bool,
+    change: impl FnOnce(&mut State, Timestamp),
+) -> Result<(State, State), StoreError> {
+    let now = by_hand(Timestamp::now());
+    let mut is_damaged = false;
+    let before = tx
+        .prepare_cached(
+            "SELECT read_at, done_at, saved_at
                  FROM article
                  LEFT JOIN item_state ON article_id = article.id AND deleted_at IS NULL
                  WHERE article.id = ?1",
-            )?
-            .query_row([Id(id)], |row| {
-                // A damaged time still tells that the user did it.
-                let mut time = |column| -> rusqlite::Result<_> {
-                    let time = readable(row.get::<_, Option<Time>>(column))?;
-                    is_damaged |= time.is_none();
-                    Ok(time.unwrap_or(Some(Time(now))).map(|time| time.0))
-                };
-                Ok(State {
-                    read_at: time(0)?,
-                    done_at: time(1)?,
-                    saved_at: time(2)?,
-                })
+        )?
+        .query_row([Id(id)], |row| {
+            // A damaged time still tells that the user did it.
+            let mut time = |column| -> rusqlite::Result<_> {
+                let time = readable(row.get::<_, Option<Time>>(column))?;
+                is_damaged |= time.is_none();
+                Ok(time.unwrap_or(Some(Time(now))).map(|time| time.0))
+            };
+            Ok(State {
+                read_at: time(0)?,
+                done_at: time(1)?,
+                saved_at: time(2)?,
             })
-            .optional()?
-            .ok_or(StoreError::NotFound)?;
-        let mut state = before;
-        change(&mut state, now);
-        if state == before && !is_damaged {
-            return Ok(());
-        }
-        // What is shown depends on whether the story is saved.
-        let shown = match before.saved_at.is_some() && state.saved_at.is_none() {
-            true => Some(merge::before_not_saved(&tx, id)?),
-            false => None,
-        };
-        tx.prepare_cached(
-            "INSERT INTO item_state (
+        })
+        .optional()?
+        .ok_or(StoreError::NotFound)?;
+    let mut state = before;
+    change(&mut state, now);
+    if state == before && !is_damaged {
+        return Ok((before, state));
+    }
+    // What is shown depends on whether the story is saved.
+    let shown = match before.saved_at.is_some() && state.saved_at.is_none() {
+        true => Some(merge::before_not_saved(tx, id)?),
+        false => None,
+    };
+    tx.prepare_cached(
+        "INSERT INTO item_state (
                  id, article_id, read_at, done_at, saved_at, updated_at, device_id
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT id FROM device))
              ON CONFLICT (article_id) DO UPDATE SET
@@ -95,27 +127,63 @@ impl Store {
                  device_id = excluded.device_id,
                  is_old = is_old AND deleted_at IS NULL,
                  deleted_at = NULL",
-        )?
-        .execute(params![
-            Id(Uuid::now_v7()),
-            Id(id),
-            state.read_at.map(Time),
-            state.done_at.map(Time),
-            state.saved_at.map(Time),
-            Time(now)
-        ])?;
-        // Before the lists change: this is what the user saw.
-        let read_at = state.read_at.filter(|_| state.read_at != before.read_at);
-        let saved_at = state.saved_at.filter(|_| before.saved_at.is_none());
-        if read_at.is_some() || saved_at.is_some() {
-            versions::mark_shown(&tx, id, state.saved_at.is_some(), read_at, saved_at)?;
-        }
-        if let Some(shown) = shown {
-            merge::not_saved(&tx, id, shown)?;
-        }
-        tx.commit()?;
-        Ok(())
+    )?
+    .execute(params![
+        Id(Uuid::now_v7()),
+        Id(id),
+        state.read_at.map(Time),
+        state.done_at.map(Time),
+        state.saved_at.map(Time),
+        Time(now)
+    ])?;
+    // Before the lists change: this is what the user saw.
+    let read_at = state.read_at.filter(|_| state.read_at != before.read_at);
+    let read_at = read_at.filter(|_| is_by_user);
+    let saved_at = state.saved_at.filter(|_| before.saved_at.is_none());
+    if read_at.is_some() || saved_at.is_some() {
+        versions::mark_shown(tx, id, state.saved_at.is_some(), read_at, saved_at)?;
     }
+    if let Some(shown) = shown {
+        merge::not_saved(tx, id, shown)?;
+    }
+    Ok((before, state))
+}
+
+/// Sets a mark or takes it away as a sync server says, and gives since when it was set before. `at` is a time to
+/// give back to a star. What is done stays done.
+pub(super) fn mark_as_there(
+    tx: &Transaction,
+    lead: Uuid,
+    mark: ServerMark,
+    is_set: bool,
+    at: Option<Timestamp>,
+) -> Result<Option<Timestamp>, StoreError> {
+    let (before, _) = change_one(tx, lead, false, |state, now| {
+        let time = match mark {
+            ServerMark::Read => &mut state.read_at,
+            ServerMark::Saved => &mut state.saved_at,
+        };
+        *time = is_set.then(|| time.or(at).unwrap_or(now));
+    })?;
+    Ok(match mark {
+        ServerMark::Read => before.read_at,
+        ServerMark::Saved => before.saved_at,
+    })
+}
+
+/// Whether a story has a mark, as a sync server understands it.
+pub(super) fn has_mark(conn: &Connection, lead: Uuid, mark: ServerMark) -> rusqlite::Result<bool> {
+    let sql = match mark {
+        ServerMark::Read => {
+            "SELECT 1 FROM item_state WHERE article_id = ?1 AND deleted_at IS NULL
+                 AND (read_at IS NOT NULL OR done_at IS NOT NULL)"
+        }
+        ServerMark::Saved => {
+            "SELECT 1 FROM item_state WHERE article_id = ?1 AND deleted_at IS NULL
+                 AND saved_at IS NOT NULL"
+        }
+    };
+    conn.prepare_cached(sql)?.exists([Id(lead)])
 }
 
 /// The moment of something that the user does with one article: whole microseconds, which those of

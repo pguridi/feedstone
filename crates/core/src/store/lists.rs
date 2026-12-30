@@ -11,7 +11,7 @@ use super::address::is_followed;
 use super::articles::{ArticleSummary, List, cards, feeds_of};
 use super::forest::Forest;
 use super::home::{start_date, start_id};
-use super::{Id, Json, Store, StoreError, Time, readable};
+use super::{Id, Json, Store, StoreError, Time, readable, server_items};
 use crate::home::{Cursor, Moment, PAGE, Page};
 
 /// How many articles that are not done are looked at before the feeds are. Nearly every list fills its
@@ -158,6 +158,7 @@ impl Store {
             )?
             .execute(params![Id(Uuid::now_v7()), Id(article.id), Time(at)])?;
         }
+        server_items::done_together(&tx, at, true)?;
         tx.commit()?;
         Ok((at, found.len() as u32))
     }
@@ -175,6 +176,7 @@ impl Store {
              WHERE done_at = ?1 AND deleted_at IS NULL",
             [Time(at)],
         )?;
+        server_items::done_together(&tx, at, false)?;
         tx.execute(
             "UPDATE item_state SET
                  done_at = NULL, updated_at = ?2, device_id = (SELECT id FROM device)

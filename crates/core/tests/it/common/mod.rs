@@ -247,10 +247,13 @@ pub fn days_ago(days: i64) -> Timestamp {
     Timestamp::now() - SignedDuration::from_hours(24 * days)
 }
 
-/// Takes back migrations 16 and 17: their tables, and the new columns of tables that existed before.
+/// Takes back migrations 16 to 18: their tables, and the new columns of tables that existed before.
 macro_rules! take_back_16 {
     () => {
         "
+    DROP TABLE server_item;
+    DROP TABLE server_change;
+    DROP TABLE server_star;
     DROP TABLE server;
     DROP TABLE server_feed;
     DROP TABLE server_password;
@@ -264,7 +267,7 @@ macro_rules! take_back_16 {
     };
 }
 
-/// Takes back migrations 15 to 17.
+/// Takes back migrations 15 to 18.
 macro_rules! take_back_15 {
     () => {
         concat!(take_back_16!(), "DROP TABLE feed_owner;")

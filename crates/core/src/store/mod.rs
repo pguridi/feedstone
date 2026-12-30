@@ -19,6 +19,7 @@ mod replace;
 mod schedule;
 mod search;
 mod server_feeds;
+mod server_items;
 mod settings;
 mod states;
 mod stopped;
@@ -60,6 +61,7 @@ pub use replace::Replaced;
 pub use server_feeds::{
     Comparison, FirstChoice, ListTaken, MaybeSame, ServerFeeds, Taken, ToSend, WaitingFeed,
 };
+pub use server_items::{Check, LostStar, MarksTaken, ServerStars, ToAsk, ToMark};
 pub(crate) use stopped::MONTH;
 pub use stopped::{Sign, Traits};
 pub use sync::{NewServer, Server, Stop, Waits};

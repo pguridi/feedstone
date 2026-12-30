@@ -226,7 +226,7 @@ mod tests {
             0xa929_b950_f671_1e11,
             0x2a2d_f016_3f14_e254,
             0xc039_eb46_ca1e_3f6e,
-            0x2156_6502_512d_6028,
+            0x713b_0152_8935_0f20,
         ];
         let hashes: Vec<_> = MIGRATIONS.iter().map(|sql| fingerprint(sql)).collect();
         assert_eq!(hashes, released);

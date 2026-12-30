@@ -22,7 +22,7 @@ const MAX_LIST_ANSWER: usize = 5_000_000;
 const MAX_ITEMS_ANSWER: usize = 30_000_000;
 /// How many articles one request asks for, and how many it changes.
 const ITEMS_AT_ONCE: usize = 100;
-const CHANGES_AT_ONCE: usize = 250;
+pub(super) const CHANGES_AT_ONCE: usize = 250;
 /// How many articles of an answer are read. It should have only those that were asked for.
 const MAX_ITEMS: usize = 1_000;
 const MAX_FEEDS: usize = 5_000;
@@ -53,6 +53,10 @@ const LONG_ID: &str = "tag:google.com,2005:reader/item/";
 const ALL: &str = "user/-/state/com.google/reading-list";
 const READ: &str = "user/-/state/com.google/read";
 const STARRED: &str = "user/-/state/com.google/starred";
+/// What FreshRSS writes on an article of a feed that the user hid everywhere. No list has such articles.
+const HIDDEN: &str = "user/-/state/org.freshrss/hidden";
+/// The places of feeds in FreshRSS whose articles are in [`ALL`].
+const IN_MAIN_STREAM: [&str; 2] = ["main", "important"];
 
 /// Which server it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,10 +104,14 @@ fn is_id_sign(byte: u8) -> bool {
 }
 
 /// What is the same here and there for an article.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Mark {
     Read,
     Saved,
+}
+
+impl Mark {
+    pub const ALL: [Mark; 2] = [Mark::Read, Mark::Saved];
 }
 
 /// What [`authorization`] needs. It has no `Debug`, because it opens the account.
@@ -490,17 +498,25 @@ pub struct Lists {
     /// the lists names was already there when the server was asked for them. If one came later, and its
     /// feed wrote "read" on it, it would count as read.
     lists: [IdList; 3],
+    /// The feeds with `ServerFeed::is_aside`.
+    aside: HashSet<FeedId>,
 }
 
 impl Default for Lists {
     fn default() -> Lists {
-        Lists {
-            lists: [List::Newest, List::Saved, List::Unread].map(IdList::new),
-        }
+        Lists::new(HashSet::new())
     }
 }
 
 impl Lists {
+    /// `aside` are the feeds with [`ServerFeed::is_aside`].
+    pub fn new(aside: HashSet<FeedId>) -> Lists {
+        Lists {
+            lists: [List::Newest, List::Saved, List::Unread].map(IdList::new),
+            aside,
+        }
+    }
+
     /// Asks for the next page of the next list. `None` when all is there.
     pub fn request(&self) -> Option<Request> {
         self.lists.iter().find_map(IdList::request)
@@ -518,12 +534,35 @@ impl Lists {
         found.map_or(&[], IdList::ids)
     }
 
+    /// Whether a list names an article.
+    pub fn has(&self, list: List, id: ItemId) -> bool {
+        let mut lists = self.lists.iter();
+        lists.any(|ids| ids.list == list && ids.seen.contains(&id))
+    }
+
+    /// Whether an article that is not in this list is not in that of the server.
+    pub fn is_whole(&self, list: List) -> bool {
+        let mut lists = self.lists.iter();
+        lists.any(|ids| ids.list == list && ids.is_whole())
+    }
+
+    /// Whether the lists tell which articles are read. Without that, "read" is not taken from the server.
+    pub fn tells_read(&self) -> bool {
+        self.is_whole(List::Unread)
+    }
+
+    /// Whether these lists say nothing about "read" of this article, because its feed may be in none of them.
+    pub fn leaves_out(&self, id: ItemId, feed: &FeedId) -> bool {
+        self.aside.contains(feed) && !self.has(List::Newest, id)
+    }
+
     /// Whether an article that seems to have a mark has it. `None` when the lists do not tell. One
     /// that was set after they were loaded is not there yet. Only for articles that these lists name, or
     /// that were known before.
-    fn confirm(&self, id: ItemId, mark: Mark) -> Option<bool> {
+    pub fn confirm(&self, id: ItemId, feed: &FeedId, mark: Mark) -> Option<bool> {
         let [_, saved, unread] = &self.lists;
         let (list, is_set_there) = match mark {
+            Mark::Read if self.leaves_out(id, feed) => return None,
             Mark::Read => (unread, false),
             Mark::Saved => (saved, true),
         };
@@ -557,6 +596,9 @@ pub struct ServerFeed {
     /// The name of its first folder, as plain text. `None` also when the server only has it where it puts feeds without
     /// one: see `for_the_rest`.
     pub folder: Option<String>,
+    /// Whether the list of all articles may leave out those of this feed, because the user took it out of the main
+    /// stream of FreshRSS. So does that of the unread ones, and what is not in it is not read for that.
+    pub is_aside: bool,
 }
 
 /// Its address can hold a secret.
@@ -595,6 +637,8 @@ struct WrittenFeed<'a> {
     title: Option<&'a RawValue>,
     #[serde(borrow)]
     categories: Option<&'a RawValue>,
+    #[serde(borrow, rename = "frss:priority")]
+    place: Option<&'a RawValue>,
 }
 
 #[derive(Deserialize)]
@@ -745,6 +789,9 @@ fn server_feed(kind: Kind, id: &FeedId, feed: &WrittenFeed) -> Option<ServerFeed
         url,
         name,
         folder,
+        // Also when an older version does not say where it is.
+        is_aside: kind == Kind::FreshRss
+            && !text(feed.place).is_some_and(|place| IN_MAIN_STREAM.contains(&&*place)),
     })
 }
 
@@ -789,10 +836,11 @@ impl Print {
 }
 
 /// The form of a title that is the same here and on both servers. Some leave tags in it, or signs such as
-/// `&#8217;`, where others read them.
+/// `&#8217;`, where others read them. Upper and lower case count as the same, because `item.title_key` has only
+/// the latter. That one is always the title that the feed says now, also when a saved article keeps an older text.
 fn comparable_title(title: &str) -> Option<String> {
-    let title = with_plain_signs(start_of(title, MAX_TITLE_READ));
-    plain(&without_tags(&decode(&title)), MAX_TITLE)
+    let title = with_plain_signs(&start_of(title, MAX_TITLE_READ).to_lowercase());
+    plain(&without_tags(&decode(&title)).to_lowercase(), MAX_TITLE)
 }
 
 /// A `<` that begins no tag stays, as in `1 < 2`.
@@ -936,6 +984,16 @@ pub struct ServerItem {
     pub is_saved: Option<bool>,
 }
 
+impl ServerItem {
+    /// As `is_read`, for either mark.
+    pub fn has(&self, mark: Mark) -> Option<bool> {
+        match mark {
+            Mark::Read => self.is_read,
+            Mark::Saved => self.is_saved,
+        }
+    }
+}
+
 /// What the server says about the articles that were asked for. One that is in neither list is in
 /// doubt: nothing may follow from that.
 #[derive(Debug)]
@@ -1036,17 +1094,20 @@ fn server_item(id: ItemId, item: &WrittenItem, lists: &Lists) -> Option<ServerIt
         return None;
     }
     let mark = |state, mark| match has(state) {
-        true => lists.confirm(id, mark),
+        // The user hid its feed since the feeds were loaded.
+        true if has(HIDDEN) => None,
+        true => lists.confirm(id, &feed, mark),
         false => Some(false),
     };
     let link = first_link(item.canonical).or_else(|| first_link(item.alternate));
     let title: Option<String> = text(item.title);
     let print = Print::new(link.as_ref(), title.as_deref(), value(item.published));
+    let (is_read, is_saved) = (mark(READ, Mark::Read), mark(STARRED, Mark::Saved));
     Some(ServerItem {
         feed,
         print,
-        is_read: mark(READ, Mark::Read),
-        is_saved: mark(STARRED, Mark::Saved),
+        is_read,
+        is_saved,
     })
 }
 

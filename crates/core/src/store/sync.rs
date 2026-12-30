@@ -6,6 +6,7 @@ use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use url::Url;
 use uuid::Uuid;
 
+use super::server_items::forget_all;
 use super::{Id, Link, Store, StoreError, Time, readable};
 use crate::fetch::is_upgrade;
 use crate::sync::protocol::{Kind, Print};
@@ -210,6 +211,7 @@ fn read(row: &Row) -> rusqlite::Result<Server> {
 }
 
 fn forget(conn: &Connection) -> rusqlite::Result<()> {
+    forget_all(conn)?;
     conn.execute("DELETE FROM server_feed", [])?;
     conn.execute("DELETE FROM server", [])?;
     Ok(())

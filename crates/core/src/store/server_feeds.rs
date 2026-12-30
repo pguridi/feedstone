@@ -19,6 +19,7 @@ use uuid::Uuid;
 use super::address::{followed, spelling_key};
 use super::feeds::unfollow;
 use super::folders::{PrivateAddresses, add_outlines, first_folder, shareable};
+use super::server_items::{forget_items, forget_items_of};
 use super::sync::server;
 use super::{Id, Link, NewFeed, Outline, Store, StoreError, Time, collect_readable, or_missing};
 use crate::extract::metadata::{host_of, owner_key, site_key, without_login};
@@ -194,6 +195,7 @@ struct Row {
     sent_at: Option<Timestamp>,
     failures: u32,
     next_at: Option<Timestamp>,
+    is_aside: bool,
     /// Whether the list has it.
     is_listed: bool,
 }
@@ -233,7 +235,8 @@ impl Row {
 
 fn rows(conn: &Connection) -> rusqlite::Result<Vec<Row>> {
     let mut statement = conn.prepare_cached(
-        "SELECT id, there_id, there_url, there_title, feed_id, state, seen_at, taken_at, sent_at, failures, next_at
+        "SELECT id, there_id, there_url, there_title, feed_id, state, seen_at, taken_at, sent_at, failures, next_at,
+             is_aside
          FROM server_feed ORDER BY id",
     )?;
     let rows = statement.query_map([], |row| {
@@ -251,6 +254,7 @@ fn rows(conn: &Connection) -> rusqlite::Result<Vec<Row>> {
             sent_at: time("sent_at")?,
             failures: or_missing(row, "failures")?.unwrap_or_default(),
             next_at: time("next_at")?,
+            is_aside: row.get("is_aside")?,
             is_listed: false,
         })
     })?;
@@ -422,6 +426,8 @@ struct Taking<'a> {
     /// In the order of the list, by the spelling of their addresses.
     arrivals: Vec<Arrival<'a>>,
     arriving: HashMap<String, usize>,
+    /// Whether the user said that nothing was restored. Then what is missing was removed there.
+    is_trusted: bool,
 }
 
 impl<'a> Taking<'a> {
@@ -452,6 +458,7 @@ impl<'a> Taking<'a> {
             unclear: HashSet::new(),
             arrivals: vec![],
             arriving: HashMap::new(),
+            is_trusted: false,
         })
     }
 
@@ -493,7 +500,7 @@ impl<'a> Taking<'a> {
                 None => self.arrives(their, None),
             }
         }
-        if matches!(room, Room::Since(_)) && self.has_lost_most() {
+        if matches!(room, Room::Since(_)) && !self.is_trusted && self.has_lost_most() {
             return Ok(None);
         }
         self.end_missing()?;
@@ -524,6 +531,8 @@ impl<'a> Taking<'a> {
             if !row.is_at(&their.url) && !renamed.contains(&at) {
                 let sql = "UPDATE server_feed SET there_id = NULL WHERE id = ?1";
                 self.tx.prepare_cached(sql)?.execute([row.id])?;
+                // They are those of another feed now.
+                forget_items_of(self.tx, their.id.as_str())?;
                 let row = &mut self.rows[at];
                 row.there_id = None;
                 if !row.feed.is_some_and(|feed| self.ours.is_followed(feed)) {
@@ -531,6 +540,12 @@ impl<'a> Taking<'a> {
                 }
                 open.push(their);
                 continue;
+            }
+            if renamed.contains(&at) {
+                // Until one of its articles shows that it is the same: see `Store::is_as_known`.
+                let sql = "UPDATE server_feed SET renamed_from = ifnull(renamed_from, there_url)
+                    WHERE id = ?1 AND feed_id IS NOT NULL";
+                self.tx.prepare_cached(sql)?.execute([row.id])?;
             }
             let feed = self.ours_of(row.feed, their);
             if !self.settle(their, Some(at), feed)? {
@@ -681,10 +696,16 @@ impl<'a> Taking<'a> {
         let is_same = row.there_id.as_ref() == Some(&their.id)
             && row.there_url.as_ref() == Some(&their.url)
             && row.there_title == their.name
+            && row.is_aside == their.is_aside
             && (row.feed, row.state) == (feed, state);
         if is_same {
             return Ok(());
         }
+        if row.there_id.as_ref() != Some(&their.id) {
+            // What is known under this ID can be of another feed.
+            forget_items_of(self.tx, their.id.as_str())?;
+        }
+        row.is_aside = their.is_aside;
         row.there_id = Some(their.id.clone());
         row.there_url = Some(their.url.clone());
         row.there_title.clone_from(&their.name);
@@ -698,7 +719,8 @@ impl<'a> Taking<'a> {
             .prepare_cached(
                 "UPDATE server_feed SET
                      there_id = ?2, there_url = ?3, feed_id = ?4, state = ?5,
-                     seen_at = ifnull(seen_at, ?6), there_title = ?7, failures = 0, next_at = NULL
+                     seen_at = ifnull(seen_at, ?6), there_title = ?7, is_aside = ?8,
+                     failures = 0, next_at = NULL
                  WHERE id = ?1",
             )?
             .execute(params![
@@ -708,7 +730,8 @@ impl<'a> Taking<'a> {
                 feed.map(Id),
                 state,
                 Time(self.now),
-                their.name
+                their.name,
+                their.is_aside
             ])?;
         Ok(())
     }
@@ -723,10 +746,11 @@ impl<'a> Taking<'a> {
         // That of a feed that waited, or a damaged one.
         let sql = "DELETE FROM server_feed WHERE there_id = ?1";
         self.tx.prepare_cached(sql)?.execute([their.id.as_str()])?;
+        forget_items_of(self.tx, their.id.as_str())?;
         self.tx
             .prepare_cached(
-                "INSERT INTO server_feed (there_id, there_url, feed_id, state, seen_at, taken_at, there_title)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO server_feed (there_id, there_url, feed_id, state, seen_at, taken_at, there_title, is_aside)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             )?
             .execute(params![
                 their.id.as_str(),
@@ -735,7 +759,8 @@ impl<'a> Taking<'a> {
                 state,
                 Time(self.now),
                 taken_at.map(Time),
-                their.name
+                their.name,
+                their.is_aside
             ])?;
         if let Some(feed) = feed {
             let rows = self.by_feed.entry(feed).or_default();
@@ -753,6 +778,7 @@ impl<'a> Taking<'a> {
             sent_at: None,
             failures: 0,
             next_at: None,
+            is_aside: their.is_aside,
             is_listed: true,
         });
         Ok(())
@@ -1127,7 +1153,7 @@ impl Sendable {
 }
 
 /// Begins what writes for a connection. `None` when it is another one now, or when the user has yet to choose.
-fn begin<'a>(
+pub(super) fn begin<'a>(
     conn: &'a mut Connection,
     connection: Uuid,
 ) -> rusqlite::Result<Option<Transaction<'a>>> {
@@ -1221,6 +1247,36 @@ impl Store {
         if taken.is_some() {
             tx.commit()?;
         }
+        Ok(taken)
+    }
+
+    /// "Nothing was restored, go on": what is noted stays, and what is missing in this list was removed there. What was
+    /// known before is no sign of a restored server any more. `None` when this was not the question, as for another
+    /// program, whose IDs mean something else.
+    pub fn trust_server(
+        &self,
+        connection: Uuid,
+        kind: Kind,
+        feeds: &Feeds,
+    ) -> Result<Option<Taken>, StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = Timestamp::now();
+        let sql = "UPDATE server SET was_restored = 0, trusted_at = ?3
+            WHERE id = ?1 AND kind = ?2 AND new_kind IS NULL AND choice IS NOT NULL AND was_restored
+            RETURNING feeds_allowed_at";
+        let allowed_at = tx
+            .query_row(sql, params![Id(connection), kind, Time(now)], |row| {
+                super::feeds::time(row, "feeds_allowed_at")
+            })
+            .optional()?;
+        let Some(allowed_at) = allowed_at else {
+            return Ok(None);
+        };
+        let mut taking = Taking::new(&tx, now, feeds)?;
+        taking.is_trusted = true;
+        let taken = taking.run(Room::Since(allowed_at))?;
+        tx.commit()?;
         Ok(taken)
     }
 
@@ -1557,6 +1613,8 @@ fn choose(
     )?;
     let before: Option<i64> =
         tx.query_row("SELECT max(id) FROM server_feed", [], |row| row.get(0))?;
+    // Their IDs can mean others now. What the user did stays in the list of changes.
+    forget_items(tx)?;
     // Those that the server has already are found in its list, whatever stands here. Those that are removed at the
     // moment stay here too, if an Undo brings them back.
     tx.execute(

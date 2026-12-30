@@ -29,7 +29,7 @@ pub(super) struct App {
     pub connections: Arc<Connections>,
     pub store: Arc<Store>,
     pub secrets: Arc<InMemory>,
-    folder: TestFolder,
+    pub folder: TestFolder,
 }
 
 impl App {

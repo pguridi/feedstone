@@ -99,6 +99,19 @@ The names of FreshRSS were asked with one account for each of its 34 languages: 
 
 The lists of IDs are right on both: `s=.../starred`, and `s=.../reading-list` with `xt=.../read`, have only what the user marked. In the article itself there is no safe sign. `it` and `xt` change nothing in `stream/items/contents`. The samples are `items-forged.json` and `ids-forged-*.json`, where `/m/5`, `/m/9` and `/m/3` were starred by hand, and `/m/5` and `/m/1` read.
 
+**FreshRSS leaves hidden feeds out of its lists** (tried on 2026-12-29 with 1.31.1, with one feed for each place that its settings offer):
+
+| Place of the feed | List of feeds | All, unread | Its own list (`s=feed/5`, also with `xt`) | Starred |
+|---|---|---|---|---|
+| in the main stream, in its category, important | yes | yes | yes | yes |
+| only in its feed | yes, with `"frss:priority":"feed"` | **no**, nor in that of its folder | yes | yes |
+| not at all | **no** | no | yes | **no** |
+
+- So an article of a feed "only in its feed" that writes "read" as its category looks read, and the list of unread ones seems to confirm it.
+- `frss:priority` in `subscription/list` tells it. It is `main` also for a feed that is shown in its category. The sample is `subscriptions-places.json`.
+- A feed that is not shown at all looks like one that was removed. Adding it again gives 400. Its articles can still be asked for, and have the category `user/-/state/org.freshrss/hidden`.
+- `s=user/-/state/com.google/read` gives an empty list.
+
 **Titles differ in more than the wide characters.** In the feeds `titles.xml` and `words.xml`, with the answers in `items-titles.json`:
 
 | In the feed | FreshRSS | Miniflux |

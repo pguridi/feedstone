@@ -1196,7 +1196,17 @@ fn titles_are_compared_as_they_are_shown() {
     assert_eq!(title("Use &lt;div&gt; well"), title("Use <div> well"));
     assert_ne!(title("1 < 2"), title("1 > 2"));
     assert_ne!(title("a <b"), title("a "));
-    assert_ne!(title("Lamp"), title("lamp"));
+    // Ours is stored in lower case only.
+    for text in [
+        "Lamp",
+        "ÀÉ",
+        "İstanbul",
+        "ΟΔΟΣ",
+        "R&#201;SUM&Eacute;",
+        "&LT;DIV&GT; x",
+    ] {
+        assert_eq!(title(text), title(&text.to_lowercase()), "{text}");
+    }
     for empty in ["", " ", "\u{200b}", "<b></b>"] {
         assert_eq!(title(empty), None, "{empty:?}");
     }
@@ -1362,13 +1372,56 @@ fn an_answer_says_how_large_it_may_be() {
     }
 }
 
+/// The user can show a feed only in its own place. Its articles are then in no list but that of the stars.
+#[test]
+fn a_feed_outside_the_main_stream_is_told() {
+    let places = include_str!("freshrss/subscriptions-places.json");
+    let aside = |kind, body: &str| {
+        let feeds = read_feeds(kind, body).unwrap().feeds.into_iter();
+        let aside = feeds.filter(|feed| feed.is_aside);
+        aside.filter_map(|feed| feed.name).collect::<Vec<_>>()
+    };
+    assert_eq!(aside(Kind::FreshRss, places), ["feedonly"]);
+    // Whatever else it says, or nothing, is no promise that they are in the list.
+    let odd = places.replace("priority\":\"important\"", "priority\":7");
+    let odd = odd.replace("\"frss:priority\":\"main\"", "\"x\":1");
+    assert_eq!(aside(Kind::FreshRss, &odd).len(), 5);
+    assert_eq!(aside(Kind::Miniflux, &odd).len(), 0);
+
+    // So the list of unread articles says nothing about them.
+    let read = json!([
+        "user/-/state/com.google/read",
+        "user/-/state/com.google/starred"
+    ]);
+    let body = answer(&[item("0000000000000001", "https://a.example/1", read)]);
+    let feed = FeedId::parse("feed/1").unwrap();
+    for (newest, expected) in [(page([], None), None), (page([1], None), Some(true))] {
+        let mut lists = Lists::new([feed.clone()].into());
+        for list in [newest, page([1], None), page([], None)] {
+            lists.add(&list).unwrap();
+        }
+        let items = read_with(&lists, &body, &[ItemId(1)]).unwrap();
+        assert_eq!(marks_of(&items.found[&ItemId(1)]), (expected, Some(true)));
+    }
+}
+
+/// An article that its user hid is in no list either.
+#[test]
+fn a_mark_of_a_hidden_article_is_not_told() {
+    let hidden = "user/-/state/org.freshrss/hidden";
+    let marks = json!(["user/-/state/com.google/read", hidden]);
+    let body = answer(&[item("0000000000000001", "https://a.example/1", marks)]);
+    let items = read_items(&body, &[ItemId(1)]).unwrap();
+    assert_eq!(marks_of(&items.found[&ItemId(1)]), (None, Some(false)));
+}
+
 #[test]
 fn stored_prints_stay_valid() {
-    // FNV-1a of `https://a.example/b?a=2+3&z=1` and of `Q&A b`.
+    // FNV-1a of `https://a.example/b?a=2+3&z=1` and of `q&a b`.
     let print = print(
         "https://a.example/b?z=1&utm_source=x&a=2%203&mtm_x=1#c",
         "Q＆amp;A  <i>b</i>",
     );
     assert_eq!(print.link, Some(0xca79_498e_a298_5c67));
-    assert_eq!(print.title, Some(0xc0af_ebf1_2984_e15f));
+    assert_eq!(print.title, Some(0x16f9_248b_5528_9b5f));
 }
