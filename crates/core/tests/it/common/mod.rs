@@ -5,13 +5,15 @@ use jiff::{SignedDuration, Timestamp};
 use std::collections::HashMap;
 use std::fs;
 use std::ops::Range;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex};
 
+use feedstone_core::ai::gate::Clock;
 use feedstone_core::blocks::{Block, BlockKind, Inline, plain_text};
 use feedstone_core::catalogue::{CatalogueFeed, feeds};
 use feedstone_core::extract::metadata::{ArticleDate, Metadata, Origin, Sourced};
+use feedstone_core::secrets::{InMemory, Secret, SecretError, SecretId, Secrets};
 use feedstone_core::sources::Audio;
-use feedstone_core::store::ai::{AiLimit, AiSession, JobKind, ModelChoice};
+use feedstone_core::store::ai::{AiLimit, AiSession, JobKind, ModelChoice, Moment};
 use feedstone_core::store::{
     Article, FeedError, FeedInfo, FeedTopic, FeedVersion, FetchState, NewItem, NewPage, Saved,
     Store, StoreError,
@@ -20,8 +22,8 @@ use rusqlite::Connection;
 use rusqlite::types::Value;
 use url::Url;
 use uuid::Uuid;
-use wiremock::matchers::any;
-use wiremock::{Mock, MockServer, Respond};
+use wiremock::matchers::{any, path};
+use wiremock::{Mock, MockServer, Respond, ResponseTemplate};
 
 mod folder;
 pub use folder::TestFolder;
@@ -636,4 +638,85 @@ pub fn all(sql: &Connection) -> Vec<(String, Vec<Vec<Value>>)> {
         .iter()
         .map(|name| (name.clone(), rows(name)))
         .collect()
+}
+
+/// A clock in UTC that a test can change.
+#[derive(Clone)]
+pub struct Hand(Arc<Mutex<Timestamp>>);
+
+impl Hand {
+    pub fn at(now: &str) -> Hand {
+        Hand(Arc::new(Mutex::new(now.parse().unwrap())))
+    }
+
+    pub fn now(&self) -> Timestamp {
+        *self.0.lock().unwrap()
+    }
+
+    pub fn set(&self, now: Timestamp) {
+        *self.0.lock().unwrap() = now;
+    }
+
+    pub fn pass(&self, time: SignedDuration) {
+        self.set(self.now() + time);
+    }
+}
+
+impl Clock for Hand {
+    fn moment(&self) -> Moment {
+        let now = self.now();
+        Moment {
+            now,
+            today: now.to_string()[..10].parse().unwrap(),
+        }
+    }
+
+    fn start_of(&self, day: Date) -> Timestamp {
+        format!("{day}T00:00:00Z").parse().unwrap()
+    }
+}
+
+/// What is mounted later wins.
+pub async fn answer(server: &MockServer, at: &str, answer: ResponseTemplate) {
+    let count = server.received_requests().await.unwrap().len();
+    let priority = u8::try_from(200 - count).unwrap();
+    let mock = Mock::given(path(at)).respond_with(answer);
+    mock.with_priority(priority).mount(server).await;
+}
+
+/// Something that happens while the system asks the user about a secret.
+pub struct Asking<'a> {
+    secrets: &'a InMemory,
+    meanwhile: Mutex<Option<Box<dyn FnOnce() + Send + 'a>>>,
+}
+
+impl<'a> Asking<'a> {
+    pub fn new(secrets: &'a InMemory, meanwhile: impl FnOnce() + Send + 'a) -> Asking<'a> {
+        Asking {
+            secrets,
+            meanwhile: Mutex::new(Some(Box::new(meanwhile))),
+        }
+    }
+
+    fn ask(&self) {
+        if let Some(meanwhile) = self.meanwhile.lock().unwrap().take() {
+            meanwhile();
+        }
+    }
+}
+
+impl Secrets for Asking<'_> {
+    fn set(&self, id: &SecretId, secret: &Secret) -> Result<(), SecretError> {
+        self.ask();
+        self.secrets.set(id, secret)
+    }
+
+    fn get(&self, id: &SecretId) -> Result<Option<Secret>, SecretError> {
+        self.ask();
+        self.secrets.get(id)
+    }
+
+    fn delete(&self, id: &SecretId) -> Result<(), SecretError> {
+        self.secrets.delete(id)
+    }
 }

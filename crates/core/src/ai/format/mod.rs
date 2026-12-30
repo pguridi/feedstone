@@ -19,7 +19,8 @@ use crate::store::ai::Provider;
 
 /// More tokens than any request can use, and few enough that sums and the database hold them.
 const MOST_TOKENS: u64 = 1_000_000_000;
-const MAX_MODELS: usize = 1_000;
+/// The most models of a list. The rest is cut.
+pub(crate) const MAX_MODELS: usize = 1_000;
 /// The longest name of a model, in characters.
 const MAX_NAME: usize = 200;
 /// What the schema is called where it needs a name.

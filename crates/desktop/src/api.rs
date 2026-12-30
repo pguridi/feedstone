@@ -1008,7 +1008,7 @@ impl From<AiJobKind> for JobKind {
 
 impl AiJobKind {
     /// `None` for one that is no feature.
-    fn of(job: JobKind) -> Option<AiJobKind> {
+    pub(crate) fn of(job: JobKind) -> Option<AiJobKind> {
         match job {
             JobKind::Labels => Some(AiJobKind::Labels),
             JobKind::Test => None,

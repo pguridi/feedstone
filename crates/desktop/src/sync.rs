@@ -23,7 +23,7 @@ use crate::{
         Connecting, ErrorCode, FirstChoice, FirstSync, MaybeSame, ServerFeeds, ServerKind,
         SyncError, SyncProblem, SyncServer, SyncStatus, TakenFeeds, WaitingFeed, Waits,
     },
-    backend::Backend,
+    backend::{Backend, off_thread},
     dialogs::Question,
     secrets::Entered,
 };
@@ -103,8 +103,7 @@ impl Backend {
     /// after a refusal it does not, because a script could make macOS ask again and again.
     pub async fn disconnect_server(self: &Arc<Self>) -> Result<(), SyncError> {
         let sync = self.sync.clone();
-        let forgotten = spawn_blocking(move || sync.disconnect()).await;
-        forgotten.map_err(|_| ErrorCode::Unknown)??;
+        off_thread(move || Ok::<_, SyncError>(sync.disconnect()?)).await?;
         self.delete_left_passwords().await
     }
 

@@ -157,7 +157,7 @@ fn freshrss() -> MockServer {
     server
 }
 
-fn hits(server: &MockServer) -> usize {
+pub fn hits(server: &MockServer) -> usize {
     wait(server.received_requests()).unwrap().len()
 }
 

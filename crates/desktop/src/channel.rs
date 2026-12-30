@@ -38,4 +38,9 @@ impl Channel {
     pub fn has_sync(self) -> bool {
         self != Channel::Stable
     }
+
+    /// Whether the app offers AI. Only local builds do, until something uses it.
+    pub fn has_ai(self) -> bool {
+        self == Channel::Local
+    }
 }

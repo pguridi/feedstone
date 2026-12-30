@@ -228,12 +228,11 @@ impl Texts {
                 (self.allow_address, text, self.allow, self.do_not_allow)
             }
             Question::ExportPrivate { count } => {
-                let text = if *count == 1 {
-                    self.export_private_feed
-                } else {
-                    self.export_private_feeds
-                };
-                let text = text.replace("{{count}}", &count.to_string());
+                let text = counted(
+                    &self.export_private_feed,
+                    &self.export_private_feeds,
+                    *count as usize,
+                );
                 (self.export_private, text, self.export, self.do_not_export)
             }
             Question::ConnectServer {
@@ -341,10 +340,6 @@ impl Texts {
 impl Texts {
     /// Who gets the articles, with the names of others each on a line of its own after our sentences.
     fn reader(&self, text: &str, reader: &Reader) -> String {
-        let count = |one: &str, other: &str, count: usize| match count {
-            1 => one.to_owned(),
-            _ => other.replace("{{count}}", &count.to_string()),
-        };
         let mut text = text.replace("{{address}}", &reader.address);
         text += &format!("\n\n{}\n", self.ai_model);
         text += &match &reader.model {
@@ -358,12 +353,12 @@ impl Texts {
                 text += &format!("\n{}", line(name));
             }
             if let more @ 1.. = feeds.len().saturating_sub(MAX_FEEDS) {
-                let more = count(&self.ai_more_feed, &self.ai_more_feeds, more);
+                let more = counted(&self.ai_more_feed, &self.ai_more_feeds, more);
                 text += &format!("\n{more}");
             }
         }
         if reader.left_out > 0 {
-            let left_out = count(
+            let left_out = counted(
                 &self.ai_left_out_feed,
                 &self.ai_left_out_feeds,
                 reader.left_out,
@@ -371,6 +366,14 @@ impl Texts {
             text += &format!("\n\n{left_out}");
         }
         text
+    }
+}
+
+/// The words for one or for more.
+fn counted(one: &str, more: &str, count: usize) -> String {
+    match count {
+        1 => one.to_owned(),
+        _ => more.replace("{{count}}", &count.to_string()),
     }
 }
 

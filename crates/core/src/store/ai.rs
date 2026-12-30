@@ -17,7 +17,7 @@ use super::{
     Id, Json, Link, Store, StoreError, Time, collect_readable, not_found, or_missing, readable,
 };
 use crate::ai::Use;
-use crate::ai::format::{Model, Thinking};
+use crate::ai::format::{MAX_MODELS, Model, Thinking};
 use crate::ai::prices::Prices;
 use crate::extract::metadata::plain;
 use crate::fetch::Reach;
@@ -76,8 +76,7 @@ const LONGEST_ANSWER: u64 = 200_000;
 /// What the ChatGPT plan may use in a day until the user changes it.
 const PLAN_TOKENS: u64 = 500_000;
 
-/// The most models of one connection, and the longest name of one, in characters.
-const MAX_MODELS: usize = 1_000;
+/// The longest name of a model, in characters.
 const MAX_NAME: usize = 200;
 
 /// No pause is longer.
@@ -820,8 +819,8 @@ impl Store {
     }
 
     /// Replaces the list of models. One that left it stays known while a job has it as its choice, and that job stops
-    /// until the list has it again. Tells whether the news still fits, as `set_ai_state`. `NotAllowed` when it is too long or has a name that is no plain
-    /// text, also one that is only shown.
+    /// until the list has it again. Tells whether the news still fits, as `set_ai_state`. `NotAllowed` when the list is
+    /// too long or has a name that is no plain text, also one that is only shown.
     pub fn set_ai_models(
         &self,
         session: AiSession,
@@ -873,6 +872,15 @@ impl Store {
             Ok(about.model(row.get(0)?))
         })?;
         Ok(collect_readable(models)?.0)
+    }
+
+    /// Whether a model is in the last list.
+    pub fn offers_ai_model(&self, id: Uuid, model: &str) -> Result<bool, StoreError> {
+        let conn = self.conn();
+        let mut offered = conn.prepare_cached(
+            "SELECT 1 FROM ai_model WHERE connection_id = ?1 AND model = ?2 AND position IS NOT NULL",
+        )?;
+        Ok(offered.exists(params![Id(id), model])?)
     }
 
     /// What was last known of a model, also when it left the list and a job still has it as its choice.
@@ -1515,6 +1523,18 @@ fn permission(conn: &Connection, feed: Uuid) -> rusqlite::Result<AiPermission> {
     Ok(permission.unwrap_or(AiPermission::Missing))
 }
 
+/// Whether an AI there needs no permission.
+fn reads_all(reach: Reach) -> bool {
+    reach == Reach::ThisComputer
+}
+
+impl AskedFeed {
+    /// Whether an AI there may read it.
+    pub fn goes_to(&self, reach: Reach) -> bool {
+        self.is_allowed || reads_all(reach)
+    }
+}
+
 /// Whether what an AI gets from a feed is private. `None` when it may not get it at all.
 pub(super) fn may_read(
     conn: &Connection,
@@ -1523,7 +1543,7 @@ pub(super) fn may_read(
 ) -> rusqlite::Result<Option<bool>> {
     Ok(match permission(conn, feed)? {
         AiPermission::NotNeeded => Some(false),
-        AiPermission::Missing if reach != Reach::ThisComputer => None,
+        AiPermission::Missing if !reads_all(reach) => None,
         AiPermission::Given | AiPermission::Missing => Some(true),
     })
 }
@@ -1678,23 +1698,6 @@ mod tests {
     /// How many steps of SQLite are counted at once.
     const STEPS: u64 = 100;
 
-    struct Nowhere;
-
-    impl Results for Nowhere {
-        fn find(&self, _: &Transaction, _: &Key) -> rusqlite::Result<Found> {
-            Ok(Found::Final)
-        }
-        fn begin(&self, _: &Transaction, _: &Key, _: Timestamp) -> rusqlite::Result<()> {
-            Ok(())
-        }
-        fn finish(&self, _: &Transaction, _: &Key, _: Option<&Outcome>) -> rusqlite::Result<()> {
-            Ok(())
-        }
-        fn end(&self, _: &Transaction, _: &Key) -> rusqlite::Result<()> {
-            Ok(())
-        }
-    }
-
     /// The limits are about a tenth above what it took when they were set. See the same test of `home`.
     #[test]
     fn a_limit_is_read_quickly_with_100_000_rows() {
@@ -1779,7 +1782,7 @@ mod tests {
         let key = Key([0; 32]);
         let mut sent = None;
         measure("reserve", 390_000, &mut || match store
-            .reserve_ai(&request, &Nowhere, &key, at)
+            .reserve_ai(&request, &NotKept, &key, at)
             .unwrap()
         {
             Reserved::Yes(one) => sent = Some(one),
@@ -1788,7 +1791,7 @@ mod tests {
         measure("settle", 1_000, &mut || {
             let one = sent.take().unwrap();
             store
-                .settle_ai(one, None, &Nowhere, &key, &Outcome::Cut, at)
+                .settle_ai(one, None, &NotKept, &key, &Outcome::Cut, at)
                 .unwrap();
         });
         let limit = AiLimit::Tokens {
@@ -1797,7 +1800,7 @@ mod tests {
         };
         assert!(store.set_ai_limit(limit, true).unwrap());
         measure("reserve with two limits", 1_250_000, &mut || {
-            let result = store.reserve_ai(&request, &Nowhere, &key, at);
+            let result = store.reserve_ai(&request, &NotKept, &key, at);
             assert!(matches!(result.unwrap(), Reserved::Yes(_)));
         });
         measure("use", 1_400_000, &mut || {

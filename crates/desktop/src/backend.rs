@@ -685,6 +685,18 @@ fn web_link(link: &str) -> Result<Url, ErrorCode> {
     is_web(&link).then_some(link).ok_or(ErrorCode::InvalidLink)
 }
 
+/// Work that can wait for the store, away from what must not. One that panicked is an unknown error.
+pub(crate) async fn off_thread<T, E>(
+    work: impl FnOnce() -> Result<T, E> + Send + 'static,
+) -> Result<T, E>
+where
+    T: Send + 'static,
+    E: From<ErrorCode> + Send + 'static,
+{
+    let done = tauri::async_runtime::spawn_blocking(work).await;
+    done.map_err(|_| ErrorCode::Unknown)?
+}
+
 /// The day where the user is.
 pub fn local_day(now: Timestamp) -> Date {
     TimeZone::system().to_datetime(now).date()

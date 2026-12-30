@@ -19,21 +19,14 @@ use feedstone_core::{
     },
 };
 use jiff::Timestamp;
-use tauri::async_runtime::spawn_blocking;
 use uuid::Uuid;
 
 use crate::{
     api::{self, AiError, AiModel, AiModels, AiProblem, AiStatus, Connecting, ErrorCode},
-    backend::{Backend, local_day, parse_id},
-    channel::Channel,
+    backend::{Backend, local_day, off_thread, parse_id},
     dialogs::{Question, Reader},
     secrets::Entered,
 };
-
-/// Whether the app offers AI at all. Every command asks this, so a script in the UI of another channel gets nothing.
-pub fn is_offered(channel: Channel) -> bool {
-    channel == Channel::Local
-}
 
 type Answer<T> = Result<T, AiError>;
 
@@ -44,8 +37,9 @@ impl Backend {
         let now = Timestamp::now();
         let known = store.ai_connections(now)?;
         let mut jobs = Vec::new();
-        for job in [api::AiJobKind::Labels] {
-            let Some(choice) = store.ai_choice(job.into())? else {
+        for kind in JobKind::OF_FEATURES {
+            let (Some(job), Some(choice)) = (api::AiJobKind::of(kind), store.ai_choice(kind)?)
+            else {
                 continue;
             };
             jobs.push(api::AiJob {
@@ -171,27 +165,18 @@ impl Backend {
 
     /// The ID of a connection to an address of the user.
     fn own_ai(&self, id: &str) -> Answer<Uuid> {
-        let connection = self.connected_ai(parse_id(id)?)?;
+        let connection = self.ai.known(parse_id(id)?)?;
         match connection.provider {
             Provider::Own => Ok(connection.id),
             _ => Err(ErrorCode::NotAllowed.into()),
         }
     }
 
-    fn connected_ai(&self, id: Uuid) -> Answer<AiConnection> {
-        let all = self.store.ai_connections(Timestamp::now())?;
-        let found = all
-            .into_iter()
-            .find(|one| one.id == id && one.state != ConnectionState::Disconnected);
-        found.ok_or(AiProblem::NotConnected.into())
-    }
-
     /// It is disconnected at once, and then its key is deleted, as with the sync server. After an error `key_left`
     /// says that it may still be there, and another call tries again.
     pub async fn disconnect_ai(self: &Arc<Self>, id: &str) -> Answer<()> {
         let (ai, id) = (self.ai.clone(), parse_id(id)?);
-        let disconnected = spawn_blocking(move || ai.disconnect(id)).await;
-        disconnected.map_err(|_| ErrorCode::Unknown)??;
+        off_thread(move || Ok::<_, AiError>(ai.disconnect(id)?)).await?;
         self.delete_left_ai_keys().await
     }
 
@@ -205,8 +190,7 @@ impl Backend {
     /// Gives the gate the key of a connection, if it has none yet. macOS can ask then, so after a refusal it rests.
     async fn open_ai(self: &Arc<Self>, id: Uuid) -> Answer<()> {
         let ai = self.ai.clone();
-        let is_open = spawn_blocking(move || ai.is_open(id)).await;
-        if is_open.map_err(|_| ErrorCode::Unknown)?? {
+        if off_thread(move || Ok::<_, AiError>(ai.is_open(id)?)).await? {
             return Ok(());
         }
         let this = self.clone();
@@ -222,7 +206,7 @@ impl Backend {
     /// The models of a connection, asked anew. When that fails they are those of the last time, with the reason.
     pub async fn ai_models(self: &Arc<Self>, id: &str) -> Answer<AiModels> {
         let id = parse_id(id)?;
-        let connection = self.connected_ai(id)?;
+        let connection = self.ai.known(id)?;
         let loaded = match self.open_ai(id).await {
             Ok(()) => self.ai.load_models(id).await.map_err(AiError::from),
             Err(error) => Err(error),
@@ -276,8 +260,7 @@ impl Backend {
         let id = parse_id(id)?;
         self.open_ai(id).await?;
         let ai = self.ai.clone();
-        let tried = spawn_blocking(move || ai.try_again(id)).await;
-        Ok(tried.map_err(|_| ErrorCode::Unknown)??)
+        off_thread(move || Ok(ai.try_again(id)?)).await
     }
 
     /// Lets a model of a connection do a job, or "Auto" without a name. The model has to pass the test first. For a job
@@ -292,7 +275,7 @@ impl Backend {
         let job = JobKind::from(job);
         let before = self.store.ai_choice(job)?;
         // The question is about this one, and the session tells whether it still is the same.
-        let connection = self.connected_ai(parse_id(connection)?)?;
+        let connection = self.ai.known(parse_id(connection)?)?;
         let model = match model {
             None => ModelChoice::Auto,
             Some(name) => {
@@ -333,7 +316,7 @@ impl Backend {
         if choice.automatic {
             return Ok(true);
         }
-        let connection = self.connected_ai(choice.connection)?;
+        let connection = self.ai.known(choice.connection)?;
         // What cannot work is not asked.
         if let Some(waits) = self.job_waits(&choice, std::slice::from_ref(&connection))? {
             return Err(waits.into());
@@ -349,10 +332,9 @@ impl Backend {
     /// Who would read the articles, and which of the private feeds go along.
     fn reader(&self, connection: &AiConnection, model: &ModelChoice) -> Answer<Reader> {
         let feeds = self.store.ai_asked_feeds()?;
-        let is_here = connection.reach == Reach::ThisComputer;
         let (go, stay): (Vec<_>, Vec<_>) = feeds
             .into_iter()
-            .partition(|feed| is_here || feed.is_allowed);
+            .partition(|feed| feed.goes_to(connection.reach));
         Ok(Reader {
             address: connection.address.to_string(),
             model: named(model).map(str::to_owned),
@@ -369,7 +351,7 @@ impl Backend {
                 Question::RaiseAiDollars { limit: most },
             ),
             api::AiLimit::Tokens { connection, most } => {
-                let connection = self.connected_ai(parse_id(&connection)?)?;
+                let connection = self.ai.known(parse_id(&connection)?)?;
                 let limit = AiLimit::Tokens {
                     connection: connection.id,
                     most,

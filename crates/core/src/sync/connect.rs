@@ -10,6 +10,7 @@ use url::Url;
 use uuid::Uuid;
 
 use super::protocol::{Kind, Request};
+use crate::fetch::with_ending;
 use crate::fetch::{Account, ServerError, ServerFetcher};
 use crate::newest::{Held, Newest};
 use crate::pipeline::blocking;
@@ -23,19 +24,10 @@ const FRESHRSS: &str = "/api/greader.php";
 /// like any other address.
 pub fn better_address(address: &Url, error: &ServerError) -> Option<Url> {
     match error {
-        ServerError::Status { status: 404, .. } => below_the_site(address),
+        ServerError::Status { status: 404, .. } => with_ending(address, FRESHRSS),
         ServerError::Moved(place) => place.clone(),
         _ => None,
     }
-}
-
-/// The address below this one where FreshRSS would answer. `None` when this is one already.
-fn below_the_site(address: &Url) -> Option<Url> {
-    let path = address.path().trim_end_matches('/');
-    let is_there = path.ends_with(FRESHRSS);
-    let mut below = address.clone();
-    below.set_path(&format!("{path}{FRESHRSS}"));
-    (!is_there).then_some(below)
 }
 
 /// A login that the user typed. It has no `Debug`, because it holds the password.

@@ -20,7 +20,7 @@ use wiremock::{
 
 use crate::{
     common::{Folder, new_server, until, wait},
-    sync::Synced,
+    sync::{Synced, hits},
 };
 
 const KEY: &str = "sk-made-up-correct";
@@ -43,10 +43,6 @@ fn an_ai() -> MockServer {
         post.respond_with(answer).mount(&server).await;
     });
     server
-}
-
-fn hits(server: &MockServer) -> usize {
-    wait(server.received_requests()).unwrap().len()
 }
 
 fn at(server: &MockServer) -> String {

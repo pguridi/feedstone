@@ -16,7 +16,6 @@ use tauri::{AppHandle, Runtime, State};
 use uuid::Uuid;
 
 use crate::{
-    ai,
     api::{
         AiError, AiJobKind, AiLimit, AiModels, AiProvider, AiStatus, ArticleView, CardPictures,
         Catalogue, Connecting, DoneAll, ErrorCode, ExportReport, FeedInfo, FeedTopic, FirstChoice,
@@ -530,7 +529,7 @@ pub fn answer_new_feeds<R: Runtime>(
 
 /// The backend for a command of the AI. An app that does not offer it refuses each of them, whatever its UI shows.
 fn with_ai<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<Backend>, AiError> {
-    if !ai::is_offered(Channel::of(app.config())) {
+    if !Channel::of(app.config()).has_ai() {
         return Err(ErrorCode::NotAllowed.into());
     }
     Ok(backend(app)?)

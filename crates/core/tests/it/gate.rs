@@ -16,8 +16,8 @@ use feedstone_core::ai::{Rules, Use};
 use feedstone_core::fetch::{Limits, Reach};
 use feedstone_core::secrets::Secret;
 use feedstone_core::store::ai::{
-    AiSession, ChoiceState, ConnectionState, Found, JobKind, Key, ModelChoice, Moment, Outcome,
-    PaidBy, Pause, Payer, Provider, Results,
+    AiSession, ChoiceState, ConnectionState, Found, JobKind, Key, ModelChoice, Moment, NotKept,
+    Outcome, PaidBy, Pause, Payer, Provider, Results,
 };
 use feedstone_core::store::{NewItem, Store};
 use jiff::civil::Date;
@@ -29,7 +29,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use uuid::Uuid;
 
-use crate::common::{Agreed, Dice, TestStore, item, paragraph, url};
+use crate::common::{Agreed, Dice, Hand, TestStore, item, paragraph, url};
 
 const DOLLAR: u64 = 1_000_000_000;
 const KEY: &str = "sk-made-up";
@@ -324,38 +324,6 @@ fn law() -> Result<Labels, No> {
 
 // ---- The world
 
-/// A clock in UTC that a test can change.
-#[derive(Clone)]
-struct Hand(Arc<Mutex<Timestamp>>);
-
-impl Hand {
-    fn now(&self) -> Timestamp {
-        *self.0.lock().unwrap()
-    }
-
-    fn set(&self, now: Timestamp) {
-        *self.0.lock().unwrap() = now;
-    }
-
-    fn pass(&self, time: SignedDuration) {
-        self.set(self.now() + time);
-    }
-}
-
-impl Clock for Hand {
-    fn moment(&self) -> Moment {
-        let now = self.now();
-        Moment {
-            now,
-            today: now.to_string()[..10].parse().unwrap(),
-        }
-    }
-
-    fn start_of(&self, day: Date) -> Timestamp {
-        format!("{day}T00:00:00Z").parse().unwrap()
-    }
-}
-
 /// An article with exactly these words.
 fn worded(feed: Uuid, name: &str, text: impl Into<String>) -> NewItem {
     let text = text.into();
@@ -409,7 +377,7 @@ impl World {
         let sql = "UPDATE ai_connection SET address = ?1, reach = 'home'";
         t.sql().execute(sql, [&server.address]).unwrap();
         let store = Arc::new(t.reopened());
-        let clock = Hand(Arc::new(Mutex::new(START.parse().unwrap())));
+        let clock = Hand::at(START);
         let mut world = World {
             gate: Arc::new(Gate::with_limits(
                 store.clone(),
@@ -1310,7 +1278,6 @@ async fn a_permit_is_only_for_what_the_user_starts() {
     assert_eq!(w.server.sent(), 0);
 }
 
-/// The permit does not open any other door.
 /// The user agreed to one request that is paid. One that surely cost nothing is no reason to ask them again.
 #[tokio::test]
 async fn a_permit_holds_until_something_can_be_paid() {
@@ -1351,6 +1318,7 @@ async fn a_permit_holds_until_something_can_be_paid() {
     assert!(matches!(w.run(job).await, Err(No::AboveLimit { .. })));
 }
 
+/// The permit does not open any other door.
 #[tokio::test]
 async fn a_permit_is_only_about_money() {
     let w = World::new().await;
@@ -1677,31 +1645,10 @@ async fn what_does_not_fit_is_asked_once_more_and_then_never() {
 /// Results that forget everything, as those of a test of the connection may.
 #[tokio::test]
 async fn bad_results_do_not_make_the_gate_pay_for_ever() {
-    struct Nothing;
-    impl Results for Nothing {
-        fn find(&self, _: &Transaction, _: &Key) -> rusqlite::Result<Found> {
-            let last = None;
-            Ok(Found::Open {
-                paid: 0,
-                unknown: 0,
-                last,
-            })
-        }
-        fn begin(&self, _: &Transaction, _: &Key, _: Timestamp) -> rusqlite::Result<()> {
-            Ok(())
-        }
-        fn finish(&self, _: &Transaction, _: &Key, _: Option<&Outcome>) -> rusqlite::Result<()> {
-            Ok(())
-        }
-        fn end(&self, _: &Transaction, _: &Key) -> rusqlite::Result<()> {
-            Ok(())
-        }
-    }
-    static NOTHING: Nothing = Nothing;
     let w = World::new().await;
     w.server.says(reply(200, openai("no", 400, 10)));
     let job = Job {
-        results: &NOTHING,
+        results: &NotKept,
         ..labels(w.story("a"))
     };
     assert_eq!(w.run(job).await, Err(No::Failed(Why::DoesNotFit)));
@@ -2083,7 +2030,6 @@ async fn a_flagged_article_stops_only_itself() {
     assert_eq!(w.choice(), ChoiceState::Ready);
 }
 
-/// Once more, also when the job allows many payments.
 /// A second refusal says nothing about the account, because others got through in between.
 #[tokio::test]
 async fn flagged_articles_that_are_asked_once_more_do_not_pause_the_job() {
@@ -2111,6 +2057,7 @@ async fn flagged_articles_that_are_asked_once_more_do_not_pause_the_job() {
     assert_eq!(w.label(w.story("later")).await, law());
 }
 
+/// Once more, also when the job allows many payments.
 #[tokio::test]
 async fn a_flagged_article_is_asked_once_more_and_not_until_it_is_paid_up() {
     let w = World::new().await;

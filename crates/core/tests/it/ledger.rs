@@ -11,8 +11,8 @@ use feedstone_core::blocks::plain_text;
 use feedstone_core::fetch::Reach;
 use feedstone_core::store::ai::{
     AiConnection, AiPermission, AiSession, ChoiceState, ConnectionState, Found, JobKind, Key, MOST,
-    ModelChoice, Moment, NoRoom, Outcome, PaidBy, Pause, PauseWhy, Payer, Provider, Request,
-    Reservation, Reserved, Results, Sum, TextForAi,
+    ModelChoice, Moment, NoRoom, NotKept, Outcome, PaidBy, Pause, PauseWhy, Payer, Provider,
+    Request, Reservation, Reserved, Results, Sum, TextForAi,
 };
 use feedstone_core::store::{NewPage, Store, StoreError};
 use jiff::civil::Date;
@@ -88,24 +88,6 @@ impl Results for Table {
     }
 }
 
-/// Keeps nothing.
-struct Nowhere;
-
-impl Results for Nowhere {
-    fn find(&self, _: &Transaction, _: &Key) -> rusqlite::Result<Found> {
-        Ok(Found::Final)
-    }
-    fn begin(&self, _: &Transaction, _: &Key, _: Timestamp) -> rusqlite::Result<()> {
-        Ok(())
-    }
-    fn finish(&self, _: &Transaction, _: &Key, _: Option<&Outcome>) -> rusqlite::Result<()> {
-        Ok(())
-    }
-    fn end(&self, _: &Transaction, _: &Key) -> rusqlite::Result<()> {
-        Ok(())
-    }
-}
-
 /// A model whose price for input is this.
 fn listed(id: &str, price: u64) -> Model {
     Model {
@@ -168,7 +150,7 @@ fn request(connection: Uuid, most: Use) -> Request<'static> {
 }
 
 fn reserve(store: &Store, request: &Request, at: Moment) -> Result<Reservation, NoRoom> {
-    match store.reserve_ai(request, &Nowhere, &KEY, at).unwrap() {
+    match store.reserve_ai(request, &NotKept, &KEY, at).unwrap() {
         Reserved::Yes(reservation) => Ok(reservation),
         Reserved::No(why) => Err(why),
     }
@@ -204,7 +186,7 @@ impl TestStore {
     fn settle(&self, reservation: Reservation, used: Option<Use>, at: Moment) {
         let fits = Outcome::Fits("yes".into());
         self.store
-            .settle_ai(reservation, used.as_ref(), &Nowhere, &KEY, &fits, at)
+            .settle_ai(reservation, used.as_ref(), &NotKept, &KEY, &fits, at)
             .unwrap();
     }
 
@@ -338,7 +320,7 @@ fn what_was_used_takes_the_place_of_what_was_reserved() {
     t.settle(one, Some(dollars(6 * DOLLAR)), now);
     assert_eq!(t.cost(now), 15 * DOLLAR);
     let one = reserve(&t.store, &most, now).unwrap();
-    t.store.give_back_ai(one, &Nowhere, &KEY, false).unwrap();
+    t.store.give_back_ai(one, &NotKept, &KEY, false).unwrap();
     assert_eq!(t.cost(now), 15 * DOLLAR);
 }
 
@@ -1086,7 +1068,7 @@ fn a_feed_has_a_share_of_each_day() {
     assert!(ask(other, JobKind::Labels, now).is_ok());
     assert!(ask(loud, JobKind::Test, now).is_ok());
     // What used nothing takes nothing from the share.
-    t.store.give_back_ai(one, &Nowhere, &KEY, false).unwrap();
+    t.store.give_back_ai(one, &NotKept, &KEY, false).unwrap();
     assert!(ask(loud, JobKind::Labels, now).is_ok());
     assert_eq!(ask(loud, JobKind::Labels, now).err(), Some(NoRoom::Feed));
     assert!(ask(loud, JobKind::Labels, "2026-12-30T00:00:00Z").is_ok());
@@ -1097,7 +1079,7 @@ fn a_feed_has_a_share_of_each_day() {
         }),
         ..request(ai, dollars(1))
     };
-    let result = t.store.reserve_ai(&unknown, &Nowhere, &KEY, at(now));
+    let result = t.store.reserve_ai(&unknown, &NotKept, &KEY, at(now));
     is_not_found(result);
 }
 
@@ -1365,7 +1347,7 @@ fn a_job_has_a_model_or_auto() {
             model: name,
             ..request(ai, dollars(1))
         };
-        let result = s.reserve_ai(&bad, &Nowhere, &KEY, now);
+        let result = s.reserve_ai(&bad, &NotKept, &KEY, now);
         assert!(matches!(result, Err(StoreError::NotAllowed)), "{name:?}");
     }
     let unknown = s.pick_ai(JobKind::Labels, Uuid::now_v7(), &ModelChoice::Auto);
@@ -1617,7 +1599,7 @@ fn the_permission_is_asked_again_before_sending() {
         job: JobKind::Labels,
         ..request(ai, dollars(1))
     };
-    is_not_allowed(t.store.reserve_ai(&without, &Nowhere, &KEY, now));
+    is_not_allowed(t.store.reserve_ai(&without, &NotKept, &KEY, now));
 }
 
 #[test]
@@ -1891,7 +1873,7 @@ fn any_order_of_steps_keeps_to_the_rules() {
                         open.swap_remove(dice.below(open.len() as u64) as usize);
                     if dice.one_in(3) {
                         t.store
-                            .give_back_ai(reservation, &Nowhere, &KEY, false)
+                            .give_back_ai(reservation, &NotKept, &KEY, false)
                             .unwrap();
                         let is_left = |one: &Sent| !one.is_deleted;
                         if rules.sent.get(&id).is_some_and(is_left)

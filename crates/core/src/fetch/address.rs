@@ -20,6 +20,15 @@ pub fn server_address(text: &str) -> Result<Url, AddressError> {
     is_short.then_some(address).ok_or(AddressError::BadAddress)
 }
 
+/// The address below this one that ends like this. `None` when it does already.
+pub(crate) fn with_ending(address: &Url, ending: &str) -> Option<Url> {
+    let path = address.path().trim_end_matches('/');
+    let is_there = path.ends_with(ending);
+    let mut below = address.clone();
+    below.set_path(&format!("{path}{ending}"));
+    (!is_there).then_some(below)
+}
+
 /// Whether an address belongs to the public internet, and not to this computer, the home network
 /// or a range with a special purpose.
 pub fn is_public(ip: IpAddr) -> bool {

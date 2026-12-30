@@ -1,7 +1,7 @@
 //! Connecting an AI with a key, with secrets in memory and servers on this computer.
 
 use std::fs;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use feedstone_core::ai::connect::{
@@ -11,38 +11,22 @@ use feedstone_core::ai::gate::{Clock, Gate, No, Why};
 use feedstone_core::fetch::{AddressError, FetchError, Reach, server_address};
 use feedstone_core::secrets::{InMemory, Secret, SecretError, SecretId, SecretKind, Secrets};
 use feedstone_core::store::ai::{
-    AiConnection, AiLimit, ChoiceState, ConnectionState, JobKind, ModelChoice, Moment, PaidBy,
-    Provider,
+    AiConnection, AiLimit, ChoiceState, ConnectionState, JobKind, ModelChoice, PaidBy, Provider,
 };
 use feedstone_core::store::{Store, StoreError};
-use jiff::civil::Date;
-use jiff::{SignedDuration, Timestamp};
+use jiff::SignedDuration;
 use serde_json::{Value, json};
 use uuid::Uuid;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use crate::common::{Agreed, TestFolder, TestStore, is_not_allowed, item, url};
+use crate::common::{
+    Agreed, Asking, Hand, TestFolder, TestStore, answer, is_not_allowed, item, url,
+};
 
 const KEY: &str = "sk-made-up-first";
 const OTHER: &str = "sk-made-up-second";
 const START: &str = "2026-12-29T12:00:00Z";
-
-/// A clock in UTC that a test moves.
-#[derive(Clone)]
-struct Hand(Arc<Mutex<Timestamp>>);
-
-impl Clock for Hand {
-    fn moment(&self) -> Moment {
-        let now = *self.0.lock().unwrap();
-        let today = now.to_string()[..10].parse().unwrap();
-        Moment { now, today }
-    }
-
-    fn start_of(&self, day: Date) -> Timestamp {
-        format!("{day}T00:00:00Z").parse().unwrap()
-    }
-}
 
 struct App {
     // Before the folder, because Windows removes no open file.
@@ -57,7 +41,7 @@ struct App {
 impl App {
     fn new() -> App {
         let TestStore { store, folder } = TestStore::new();
-        let clock = Hand(Arc::new(Mutex::new(START.parse().unwrap())));
+        let clock = Hand::at(START);
         App::on(store, folder, Arc::default(), clock)
     }
 
@@ -76,6 +60,12 @@ impl App {
 
     /// Ends the app without a word, as a crash does, and starts it again.
     fn restart(self) -> App {
+        let app = self.restart_without_cleaning();
+        app.connections.clean_up(&*app.secrets).unwrap();
+        app
+    }
+
+    fn restart_without_cleaning(self) -> App {
         let App {
             folder,
             secrets,
@@ -83,9 +73,7 @@ impl App {
             ..
         } = self;
         let store = Store::open(&folder.join("test.db")).unwrap();
-        let app = App::on(store, folder, secrets, clock);
-        app.connections.clean_up(&*app.secrets).unwrap();
-        app
+        App::on(store, folder, secrets, clock)
     }
 
     async fn tried(&self, address: &str, key: Option<&str>) -> Result<Tried, ConnectError> {
@@ -99,12 +87,11 @@ impl App {
     }
 
     fn all(&self) -> Vec<AiConnection> {
-        self.store.ai_connections(self.clock.moment().now).unwrap()
+        self.store.ai_connections(self.clock.now()).unwrap()
     }
 
     fn at(&self, address: &str, has_key: bool) -> Option<AiConnection> {
         let address = server_address(address).unwrap();
-        let place = NewConnection::own(address, false, None, None).unwrap();
         let paid_by = if has_key {
             PaidBy::Key
         } else {
@@ -112,7 +99,7 @@ impl App {
         };
         self.all()
             .into_iter()
-            .find(|one| one.paid_by == paid_by && one.address == *place.address())
+            .find(|one| one.paid_by == paid_by && one.address == address)
     }
 
     fn state(&self, id: Uuid) -> ConnectionState {
@@ -180,14 +167,6 @@ fn says(answer: &str) -> ResponseTemplate {
     }))
 }
 
-/// What is mounted later wins.
-async fn answer(server: &MockServer, at: &str, answer: ResponseTemplate) {
-    let count = server.received_requests().await.unwrap().len();
-    let priority = u8::try_from(200 - count).unwrap();
-    let mock = Mock::given(path(at)).respond_with(answer);
-    mock.with_priority(priority).mount(server).await;
-}
-
 /// An AI that has the models "a" and "b", and passes the test.
 async fn an_ai() -> MockServer {
     // One of its own, so that it is off when it is dropped.
@@ -217,38 +196,6 @@ async fn keys_heard(server: &MockServer) -> Vec<Option<String>> {
         Some(value.to_str().unwrap().to_owned())
     };
     requests.iter().map(key).collect()
-}
-
-/// While the system asks the user about a secret, something else happens.
-struct Asking<'a> {
-    secrets: &'a InMemory,
-    meanwhile: Mutex<Option<Box<dyn FnOnce() + Send + 'a>>>,
-}
-
-impl<'a> Asking<'a> {
-    fn new(secrets: &'a InMemory, meanwhile: impl FnOnce() + Send + 'a) -> Asking<'a> {
-        Asking {
-            secrets,
-            meanwhile: Mutex::new(Some(Box::new(meanwhile))),
-        }
-    }
-}
-
-impl Secrets for Asking<'_> {
-    fn set(&self, id: &SecretId, secret: &Secret) -> Result<(), SecretError> {
-        let result = self.secrets.set(id, secret);
-        let meanwhile = self.meanwhile.lock().unwrap().take();
-        if let Some(meanwhile) = meanwhile {
-            meanwhile();
-        }
-        result
-    }
-    fn get(&self, id: &SecretId) -> Result<Option<Secret>, SecretError> {
-        self.secrets.get(id)
-    }
-    fn delete(&self, id: &SecretId) -> Result<(), SecretError> {
-        self.secrets.delete(id)
-    }
 }
 
 // ---- Connecting
@@ -681,7 +628,7 @@ async fn a_model_that_is_gone_stops_its_jobs() {
     app.choose(id, "a");
     let state = || app.store.ai_choice(JobKind::Labels).unwrap().unwrap().state;
     let later = || {
-        *app.clock.0.lock().unwrap() += SignedDuration::from_hours(25);
+        app.clock.pass(SignedDuration::from_hours(25));
     };
     let ask = async |reply| {
         later();
@@ -870,19 +817,6 @@ async fn whoever_waits_hears_of_every_change() {
     news.mark_unchanged();
     app.connect(&v1(&server), None).await.unwrap();
     assert!(news.has_changed().unwrap(), "connecting");
-}
-
-impl App {
-    fn restart_without_cleaning(self) -> App {
-        let App {
-            folder,
-            secrets,
-            clock,
-            ..
-        } = self;
-        let store = Store::open(&folder.join("test.db")).unwrap();
-        App::on(store, folder, secrets, clock)
-    }
 }
 
 #[test]

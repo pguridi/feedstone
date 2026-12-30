@@ -20,6 +20,7 @@ use super::format::{Fault, Format, Model};
 use super::gate::{Gate, KeyNotTaken, No, Permit, Why};
 use super::job::{Job, Start};
 use super::schema::Schema;
+use crate::fetch::with_ending;
 use crate::fetch::{
     AddressError, FetchError, KeyAnswer, KeyError, KeyFetcher, Limits, Reach, SetupError,
 };
@@ -68,13 +69,8 @@ pub fn is_suggested(provider: Provider, model: &str) -> bool {
 /// Where the API may be instead, after nothing was found at the address of the user. They have to confirm it like any
 /// other address.
 pub fn better_address(address: &Url, error: &ConnectError) -> Option<Url> {
-    let path = address.path().trim_end_matches('/');
-    if !matches!(error, ConnectError::List(NoList::NotFound)) || path.ends_with("/v1") {
-        return None;
-    }
-    let mut below = address.clone();
-    below.set_path(&format!("{path}/v1"));
-    Some(below)
+    let is_missing = matches!(error, ConnectError::List(NoList::NotFound));
+    is_missing.then(|| with_ending(address, "/v1")).flatten()
 }
 
 /// Why there is no list of models.
@@ -181,10 +177,6 @@ impl NewConnection {
             key,
             replaces,
         })
-    }
-
-    pub fn provider(&self) -> Provider {
-        self.provider
     }
 
     /// The whole address, as the question shows it.
@@ -365,20 +357,23 @@ impl Connections {
 
     /// Whether the gate can ask this one without reading its key from the store of the system first.
     pub fn is_open(&self, id: Uuid) -> Result<bool, ConnectError> {
-        let connection = self.known(id)?;
-        if connection.paid_by == PaidBy::Nothing && self.gate.fetcher(&connection).is_none() {
+        self.is_ready(&self.known(id)?)
+    }
+
+    fn is_ready(&self, connection: &AiConnection) -> Result<bool, ConnectError> {
+        if connection.paid_by == PaidBy::Nothing && self.gate.fetcher(connection).is_none() {
             self.gate.set_key(connection.session(), None)?;
         }
-        Ok(self.gate.fetcher(&connection).is_some())
+        Ok(self.gate.fetcher(connection).is_some())
     }
 
     /// Gives the gate the key, if it has none. It is read only once for each connection and start of the app, because
     /// each time can open a question of the system. After a refusal the connection waits for the user.
     pub fn open(&self, secrets: &dyn Secrets, id: Uuid) -> Result<(), ConnectError> {
-        if self.is_open(id)? {
+        let connection = self.known(id)?;
+        if self.is_ready(&connection)? {
             return Ok(());
         }
-        let connection = self.known(id)?;
         let session = connection.session();
         let key = match secret_of(&connection.place()).map_or(Ok(None), |place| secrets.get(&place))
         {
@@ -416,7 +411,7 @@ impl Connections {
     }
 
     /// One that was not disconnected.
-    fn known(&self, id: Uuid) -> Result<AiConnection, ConnectError> {
+    pub fn known(&self, id: Uuid) -> Result<AiConnection, ConnectError> {
         let connection = self.gate.connection(id)?;
         connection
             .filter(|one| one.state != ConnectionState::Disconnected)
@@ -493,7 +488,7 @@ impl Connections {
                 _ => No::NeedsUser(Why::NotConnected),
             })?;
             // Only what the provider offers now.
-            if !self.store.ai_models(id)?.iter().any(|one| one.id == model) {
+            if !self.store.offers_ai_model(id, model)? {
                 return Err(No::NeedsUser(Why::ModelGone));
             }
             let before = self.store.ai_choice(JobKind::Test)?;
@@ -536,7 +531,9 @@ async fn list(fetcher: &KeyFetcher, provider: Provider) -> Result<Vec<Model>, No
         .list(format.models_path(), format.headers(), LIST)
         .await;
     match answer {
-        Ok(KeyAnswer::Success(body)) => format.models(&body).map_err(|_| NoList::Unreadable),
+        Ok(KeyAnswer::Success(body)) => {
+            blocking(|| format.models(&body)).map_err(|_| NoList::Unreadable)
+        }
         Ok(KeyAnswer::Error {
             status,
             body,
