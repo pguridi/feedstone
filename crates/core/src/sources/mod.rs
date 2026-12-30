@@ -25,8 +25,11 @@ mod json;
 pub mod mastodon;
 pub mod medium;
 pub mod podcasts;
+mod private;
 pub mod substack;
 mod trim;
+
+pub use private::may_be_private;
 
 pub use arxiv::Arxiv;
 pub use bluesky::Bluesky;
@@ -198,7 +201,8 @@ const SECRETS: [&str; 3] = ["auth", "sig", "signature"];
 /// From this length on, a part of a path that mixes letters and digits is a token.
 const TOKEN: usize = 20;
 
-/// Whether an address probably holds a secret. It can miss some.
+/// Whether an address probably holds a secret. It can miss some. This decides what the app shows and exports; what goes
+/// to an AI is decided by `may_be_private`.
 pub fn looks_private(url: &Url) -> bool {
     let is_secret = |name: &str| {
         let name = name.to_ascii_lowercase();
@@ -225,11 +229,16 @@ pub fn looks_private(url: &Url) -> bool {
         || parts.any(|part| part.eq_ignore_ascii_case("private") || is_token(part))
 }
 
+fn is_youtube(url: &Url) -> bool {
+    matches!(url.host_str(), Some("youtube.com" | "www.youtube.com"))
+}
+
 /// The ID in the address of a channel, which anybody may see though it looks like a token.
 fn youtube_channel(url: &Url) -> Option<&str> {
-    let is_youtube = matches!(url.host_str()?, "youtube.com" | "www.youtube.com");
     let mut parts = url.path_segments()?;
-    let id = parts.next().filter(|part| *part == "channel" && is_youtube);
+    let id = parts
+        .next()
+        .filter(|part| *part == "channel" && is_youtube(url));
     let id = id.and_then(|_| parts.next())?;
     (id.len() == 24 && id.starts_with("UC")).then_some(id)
 }

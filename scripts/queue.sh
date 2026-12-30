@@ -35,10 +35,10 @@ case "${HOME-}" in
 esac
 if [ "$(uname)" = Darwin ]; then
   cache="$HOME/Library/Caches" lock=lockf
-  try() { lockf -s -t "$1" 9; }
+  try() { lockf -s -t 0 9; }
 else
   cache="${XDG_CACHE_HOME:-$HOME/.cache}" lock=flock
-  try() { flock -w "$1" 9; }
+  try() { flock -n 9; }
 fi
 command -v "$lock" > /dev/null || { echo "queue: there is no $lock" >&2; exit 1; }
 folder="$cache/feedstone-queue"
@@ -48,16 +48,18 @@ mkdir -p "$folder" || exit 1
 # file, or a daemon that it leaves behind would keep the lane.
 exec 9>> "$folder/$lane.lock" || exit 1
 
-told="" wait=0
-until try "$wait"; do
+# It asks and sleeps in between. The lockf of macOS can wait by itself, but keeps a whole core busy meanwhile.
+told="" waited=""
+until try; do
   now="$(cat "$folder/$lane.txt" 2> /dev/null)"
-  if [ "$wait" = 0 ] || [ "$now" != "$told" ]; then
+  if [ -z "$waited" ] || [ "$now" != "$told" ]; then
     echo "queue: waiting for ${now:-another run}" >&2
   fi
-  told="$now" wait=30
+  told="$now" waited=1
+  sleep 2
 done
 echo "$* (in $PWD, since $(date +%H:%M))" > "$folder/$lane.txt"
-[ "$wait" = 0 ] || echo "queue: it is our turn" >&2
+[ -z "$waited" ] || echo "queue: it is our turn" >&2
 
 # Whether a process group lives.
 is_there() { kill -0 -- "-$1" 2> /dev/null; }

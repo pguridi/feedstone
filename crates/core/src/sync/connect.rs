@@ -10,44 +10,24 @@ use url::Url;
 use uuid::Uuid;
 
 use super::protocol::{Kind, Request};
+use crate::fetch::with_ending;
 use crate::fetch::{Account, ServerError, ServerFetcher};
-use crate::opml::web_address;
+use crate::newest::{Held, Newest};
 use crate::pipeline::blocking;
 use crate::secrets::{Secret, SecretError, SecretId, SecretKind, Secrets};
 use crate::store::{NewServer, Server, Stop, Store, StoreError};
 
-/// The longest address, in bytes, so that a question can show it whole.
-const MAX_ADDRESS: usize = 500;
 /// Where FreshRSS answers, below the address of its site.
 const FRESHRSS: &str = "/api/greader.php";
-
-/// Reads the address of a server as the user types it. A slash at the end makes no other address. What it
-/// must not have, such as a login, [`NewLogin::new`] checks.
-pub fn server_address(text: &str) -> Result<Url, ServerError> {
-    let mut address: Url = web_address(text).ok_or(ServerError::BadAddress)?;
-    let path = address.path().trim_end_matches('/').to_owned();
-    address.set_path(&path);
-    let is_short = address.as_str().len() <= MAX_ADDRESS;
-    is_short.then_some(address).ok_or(ServerError::BadAddress)
-}
 
 /// Where the server may be instead, after a login at `address` failed like this. The user has to confirm it
 /// like any other address.
 pub fn better_address(address: &Url, error: &ServerError) -> Option<Url> {
     match error {
-        ServerError::Status { status: 404, .. } => below_the_site(address),
+        ServerError::Status { status: 404, .. } => with_ending(address, FRESHRSS),
         ServerError::Moved(place) => place.clone(),
         _ => None,
     }
-}
-
-/// The address below this one where FreshRSS would answer. `None` when this is one already.
-fn below_the_site(address: &Url) -> Option<Url> {
-    let path = address.path().trim_end_matches('/');
-    let is_there = path.ends_with(FRESHRSS);
-    let mut below = address.clone();
-    below.set_path(&format!("{path}{FRESHRSS}"));
-    (!is_there).then_some(below)
 }
 
 /// A login that the user typed. It has no `Debug`, because it holds the password.
@@ -62,7 +42,7 @@ pub struct NewLogin {
 
 impl NewLogin {
     /// Checks all that can be checked before the user is asked. It asks nobody. `address` is one of
-    /// [`server_address`], and `is_home` says whether it leads to a private network.
+    /// [`server_address`](crate::fetch::server_address), and `is_home` says whether it leads to a private network.
     pub fn new(
         address: Url,
         name: &str,
@@ -142,8 +122,8 @@ pub struct Status {
 /// must end before the next one begins.
 pub struct Connections {
     store: Arc<Store>,
-    /// The one that the user agreed to last, while it is being made.
-    newest: Mutex<Option<Uuid>>,
+    /// There is only one server.
+    newest: Newest<()>,
     /// It lives as long as the connection, because it counts the bytes of a day.
     fetcher: Mutex<Option<Session>>,
 }
@@ -152,14 +132,14 @@ impl Connections {
     pub fn new(store: Arc<Store>) -> Connections {
         Connections {
             store,
-            newest: Mutex::default(),
+            newest: Newest::default(),
             fetcher: Mutex::default(),
         }
     }
 
     pub fn status(&self) -> Result<Status, StoreError> {
         // While one is being made, its password is no left one.
-        let is_busy = lock(&self.newest).is_some();
+        let is_busy = self.newest.hold().has(&());
         Ok(Status {
             server: self.store.server()?,
             has_left_password: !is_busy && self.has_left_password()?,
@@ -169,12 +149,11 @@ impl Connections {
     /// Logs in. Only after the user agreed: from now on this is the only one that can be connected, and
     /// the server gets the password. A server that is connected stays until `keep`.
     pub async fn try_login(&self, login: NewLogin) -> Result<Tried, ServerError> {
-        let id = Uuid::now_v7();
-        *lock(&self.newest) = Some(id);
+        let id = self.newest.begin(());
         match login.fetcher.log_in().await {
             Ok(kind) => Ok(Tried { id, kind, login }),
             Err(error) => {
-                lock(&self.newest).take_if(|newest| *newest == id);
+                self.newest.end(&(), id);
                 Err(error)
             }
         }
@@ -184,7 +163,7 @@ impl Connections {
     pub fn keep(&self, secrets: &dyn Secrets, tried: Tried) -> Result<(), ConnectError> {
         let id = tried.id;
         let kept = self.store_login(secrets, tried);
-        lock(&self.newest).take_if(|newest| *newest == id);
+        self.newest.end(&(), id);
         if !matches!(kept, Err(ConnectError::Secrets(_))) {
             // That of the server before, or this one. If it fails, it is tried again at the next start. A
             // store that has just refused is not asked again, because each time can open a question.
@@ -223,9 +202,9 @@ impl Connections {
     }
 
     /// While the result lives, this stays the newest one.
-    fn newest_is(&self, id: Uuid) -> Result<MutexGuard<'_, Option<Uuid>>, ConnectError> {
-        let newest = lock(&self.newest);
-        match *newest == Some(id) {
+    fn newest_is(&self, id: Uuid) -> Result<Held<'_, ()>, ConnectError> {
+        let newest = self.newest.hold();
+        match newest.is(&(), id) {
             true => Ok(newest),
             false => Err(ConnectError::Superseded),
         }
@@ -234,9 +213,9 @@ impl Connections {
     /// Forgets the server at once, and stops one that is being connected. The password is still there: call
     /// `clean_up` next.
     pub fn disconnect(&self) -> Result<(), StoreError> {
-        let mut newest = lock(&self.newest);
+        let mut newest = self.newest.hold();
         self.store.disconnect_server()?;
-        *newest = None;
+        newest.stop(&());
         *lock(&self.fetcher) = None;
         Ok(())
     }
@@ -373,6 +352,7 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
+    use crate::fetch::server_address;
     use crate::secrets::InMemory;
     use crate::test_folder::TestFolder;
 

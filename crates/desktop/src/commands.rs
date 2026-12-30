@@ -17,10 +17,11 @@ use uuid::Uuid;
 
 use crate::{
     api::{
-        ArticleView, CardPictures, Catalogue, Connecting, DoneAll, ErrorCode, ExportReport,
-        FeedInfo, FeedTopic, FirstChoice, FirstSync, Home, ImportReport, ListId, ListPage,
-        LookEntry, Page, Podcast, Replaced, Replacement, SearchPage, ServerFeeds, SyncError,
-        SyncStatus, TakenFeeds, Topics, TreeNode, Unread, UpdateError, UpdateInfo, VersionInfo,
+        AiError, AiJobKind, AiLimit, AiModels, AiProvider, AiStatus, ArticleView, CardPictures,
+        Catalogue, Connecting, DoneAll, ErrorCode, ExportReport, FeedInfo, FeedTopic, FirstChoice,
+        FirstSync, Home, ImportReport, ListId, ListPage, LookEntry, Page, Podcast, Replaced,
+        Replacement, SearchPage, ServerFeeds, SyncError, SyncStatus, TakenFeeds, Topics, TreeNode,
+        Unread, UpdateError, UpdateInfo, VersionInfo,
     },
     backend::{Backend, Connection, backend, local_day, parse_id, parse_list, parse_optional_id},
     changes::{self, News},
@@ -28,7 +29,7 @@ use crate::{
     listening::Noted,
     login::AtLogin,
     media,
-    sync::Password,
+    secrets::Entered,
     tray,
     updates::Updates,
     window,
@@ -474,7 +475,7 @@ pub async fn connect_server<R: Runtime>(
     app: AppHandle<R>,
     address: String,
     name: String,
-    password: Password,
+    password: Entered,
 ) -> Result<Option<Connecting>, SyncError> {
     let backend = with_sync(&app)?;
     backend.connect_server(&address, &name, password).await
@@ -524,6 +525,89 @@ pub fn answer_new_feeds<R: Runtime>(
     let_in: bool,
 ) -> Result<u32, SyncError> {
     with_sync(&app)?.answer_new_feeds(&connection, &ids, let_in)
+}
+
+/// The backend for a command of the AI. An app that does not offer it refuses each of them, whatever its UI shows.
+fn with_ai<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<Backend>, AiError> {
+    if !Channel::of(app.config()).has_ai() {
+        return Err(ErrorCode::NotAllowed.into());
+    }
+    Ok(backend(app)?)
+}
+
+#[tauri::command(async)]
+pub fn ai_status<R: Runtime>(app: AppHandle<R>) -> Result<AiStatus, AiError> {
+    with_ai(&app)?.ai_status()
+}
+
+#[tauri::command]
+pub async fn connect_ai<R: Runtime>(
+    app: AppHandle<R>,
+    provider: AiProvider,
+    key: Option<Entered>,
+    address: Option<String>,
+    replaces: Option<String>,
+) -> Result<Option<Connecting>, AiError> {
+    let backend = with_ai(&app)?;
+    backend.connect_ai(provider, key, address, replaces).await
+}
+
+#[tauri::command]
+pub async fn disconnect_ai<R: Runtime>(app: AppHandle<R>, id: String) -> Result<(), AiError> {
+    with_ai(&app)?.disconnect_ai(&id).await
+}
+
+#[tauri::command]
+pub async fn ai_models<R: Runtime>(app: AppHandle<R>, id: String) -> Result<AiModels, AiError> {
+    with_ai(&app)?.ai_models(&id).await
+}
+
+#[tauri::command]
+pub async fn test_ai<R: Runtime>(
+    app: AppHandle<R>,
+    id: String,
+    model: String,
+) -> Result<bool, AiError> {
+    with_ai(&app)?.test_ai(&id, &model).await
+}
+
+#[tauri::command]
+pub async fn retry_ai<R: Runtime>(app: AppHandle<R>, id: String) -> Result<(), AiError> {
+    with_ai(&app)?.retry_ai(&id).await
+}
+
+#[tauri::command]
+pub async fn choose_ai_model<R: Runtime>(
+    app: AppHandle<R>,
+    job: AiJobKind,
+    connection: String,
+    model: Option<String>,
+) -> Result<bool, AiError> {
+    let backend = with_ai(&app)?;
+    backend.choose_ai_model(job, &connection, model).await
+}
+
+#[tauri::command]
+pub async fn set_ai_automatic<R: Runtime>(
+    app: AppHandle<R>,
+    job: AiJobKind,
+    automatic: bool,
+) -> Result<bool, AiError> {
+    with_ai(&app)?.set_ai_automatic(job, automatic).await
+}
+
+#[tauri::command]
+pub async fn set_ai_limit<R: Runtime>(app: AppHandle<R>, limit: AiLimit) -> Result<bool, AiError> {
+    with_ai(&app)?.set_ai_limit(limit).await
+}
+
+#[tauri::command]
+pub async fn set_feed_ai<R: Runtime>(
+    app: AppHandle<R>,
+    id: String,
+    allowed: bool,
+) -> Result<bool, AiError> {
+    with_ai(&app)?.set_feed_ai(&id, allowed).await
 }
 
 /// What these cards show now, without loading a list again. An ID that names none is left out.

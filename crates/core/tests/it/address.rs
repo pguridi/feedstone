@@ -10,14 +10,14 @@ use uuid::Uuid;
 
 impl TestStore {
     /// The one that goes, and the one that stays.
-    fn addresses(&self) -> [Uuid; 2] {
+    pub fn addresses(&self) -> [Uuid; 2] {
         ["http", "https"].map(|scheme| {
             let link = url(&format!("{scheme}://a.example/feed"));
             self.store.add_feed(&link, "A", None).unwrap()
         })
     }
 
-    fn merge(&self, [old, new]: [Uuid; 2]) {
+    pub fn merge(&self, [old, new]: [Uuid; 2]) {
         let answered = url("https://a.example/feed");
         assert_eq!(self.store.settle_address(old, &answered).unwrap(), new);
     }

@@ -6,17 +6,15 @@
 use std::sync::Arc;
 
 use feedstone_core::{
-    fetch::ServerError,
+    fetch::{ServerError, server_address},
     pipeline::PipelineError,
-    secrets::{Secret, SecretError, Secrets},
+    secrets::{SecretError, Secrets},
     store::{self, Stop},
     sync::{
-        connect::{self, ConnectError, NewLogin, Session, better_address, server_address},
+        connect::{self, ConnectError, NewLogin, Session, better_address},
         protocol::Kind,
     },
 };
-use serde::{Deserialize, Deserializer};
-use serde_json::Value;
 use tauri::async_runtime::{spawn, spawn_blocking};
 use uuid::Uuid;
 
@@ -25,21 +23,10 @@ use crate::{
         Connecting, ErrorCode, FirstChoice, FirstSync, MaybeSame, ServerFeeds, ServerKind,
         SyncError, SyncProblem, SyncServer, SyncStatus, TakenFeeds, WaitingFeed, Waits,
     },
-    backend::Backend,
+    backend::{Backend, off_thread},
     dialogs::Question,
+    secrets::Entered,
 };
-
-/// A password from the UI. It has no `Debug`, and the error for something else does not repeat it.
-pub struct Password(Option<Secret>);
-
-impl<'de> Deserialize<'de> for Password {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        match Value::deserialize(deserializer) {
-            Ok(Value::String(text)) => Ok(Password(Secret::new(text))),
-            _ => Err(serde::de::Error::custom("not a password")),
-        }
-    }
-}
 
 impl Backend {
     pub fn sync_status(&self) -> Result<SyncStatus, SyncError> {
@@ -75,10 +62,10 @@ impl Backend {
         self: &Arc<Self>,
         address: &str,
         name: &str,
-        Password(password): Password,
+        Entered(password): Entered,
     ) -> Result<Option<Connecting>, SyncError> {
         let password = password.ok_or(SyncProblem::WrongLogin)?;
-        let address = server_address(address)?;
+        let address = server_address(address).map_err(ServerError::from)?;
         let is_home = self.fetcher.private_host(&address).await.is_some();
         let login = NewLogin::new(address.clone(), name, password, is_home)?;
 
@@ -86,8 +73,7 @@ impl Backend {
             address: address.to_string(),
             is_encrypted: address.scheme() == "https",
         };
-        let agreed = self.ask(|_, dialogs| Ok(dialogs.confirm(question)?.then_some(())));
-        if agreed.await?.is_none() {
+        if !self.agrees(question).await? {
             return Ok(None);
         }
         let tried = match self.sync.try_login(login).await {
@@ -104,7 +90,7 @@ impl Backend {
         match kept.await {
             Ok(()) => {
                 // The store took a password just now, so it can be asked to delete one too.
-                self.deleting.end();
+                self.touching_secrets.end();
                 Ok(Some(Connecting::Connected))
             }
             Err(ConnectError::Superseded) => Ok(None),
@@ -117,8 +103,7 @@ impl Backend {
     /// after a refusal it does not, because a script could make macOS ask again and again.
     pub async fn disconnect_server(self: &Arc<Self>) -> Result<(), SyncError> {
         let sync = self.sync.clone();
-        let forgotten = spawn_blocking(move || sync.disconnect()).await;
-        forgotten.map_err(|_| ErrorCode::Unknown)??;
+        off_thread(move || Ok::<_, SyncError>(sync.disconnect()?)).await?;
         self.delete_left_passwords().await
     }
 
@@ -221,27 +206,40 @@ impl Backend {
     }
 
     async fn delete_left_passwords(self: &Arc<Self>) -> Result<(), SyncError> {
-        let sync = self.sync.clone();
+        let (sync, cleaning) = (self.sync.clone(), self.sync.clone());
+        let has_left = move || Ok(sync.has_left_password()?);
+        let clean_up = move |secrets: &dyn Secrets| Ok(cleaning.clean_up(secrets)?);
+        self.delete_left(has_left, clean_up).await
+    }
+
+    /// Deletes what belongs to no connection any more, if there is something: otherwise the store of the system is
+    /// not touched. After a refusal it rests, for the sync and the AI together.
+    pub(crate) async fn delete_left<E: From<ErrorCode> + From<SecretError> + Send + 'static>(
+        self: &Arc<Self>,
+        has_left: impl FnOnce() -> Result<bool, E> + Send + 'static,
+        clean_up: impl FnOnce(&dyn Secrets) -> Result<(), E> + Send + 'static,
+    ) -> Result<(), E> {
         // One that panicked is tried like one that is left.
-        let has_left = spawn_blocking(move || sync.has_left_password()).await;
-        if !has_left.unwrap_or(Ok(true))? {
+        if !spawn_blocking(has_left).await.unwrap_or(Ok(true))? {
             return Ok(());
         }
         let this = self.clone();
         // Inside `run`, so that those that were begun before a refusal rest too.
         let deleted = self.secrets.run(move |secrets| {
-            let clean_up = || this.sync.clean_up(secrets);
-            Ok(this.deleting.ask(clean_up, Result::is_err)??)
+            let clean_up = || clean_up(secrets);
+            this.touching_secrets.ask(clean_up, Result::is_err)?
         });
         deleted.await
     }
 
-    /// Deletes a password that an earlier start of the app could not delete. Without one it does not touch
-    /// the store of the system.
-    pub fn clean_up_passwords(self: &Arc<Self>) {
+    /// Deletes the passwords and keys that an earlier start of the app could not delete.
+    pub fn clean_up_secrets(self: &Arc<Self>) {
         let this = self.clone();
         // What fails is tried again at the next start.
-        spawn(async move { this.delete_left_passwords().await });
+        spawn(async move {
+            let _ = this.delete_left_passwords().await;
+            let _ = this.delete_left_ai_keys().await;
+        });
     }
 }
 
@@ -308,27 +306,5 @@ impl From<ConnectError> for SyncError {
             ConnectError::Secrets(error) => error.into(),
             ConnectError::Store(error) => error.into(),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Tauri shows the error of an argument to the page.
-    #[test]
-    fn what_is_no_password_is_not_repeated() {
-        for wrong in [r#"["hunter2"]"#, r#"{"hunter2":1}"#, "4242", "null", "true"] {
-            let error = serde_json::from_str::<Password>(wrong).err().unwrap();
-            let error = error.to_string();
-            assert!(
-                !error.contains("hunter2") && !error.contains("4242"),
-                "{error}"
-            );
-        }
-        let empty: Password = serde_json::from_str("\"\"").ok().unwrap();
-        assert!(empty.0.is_none());
-        let good: Password = serde_json::from_str("\"hunter2\"").ok().unwrap();
-        assert_eq!(good.0.unwrap().reveal(), "hunter2");
     }
 }

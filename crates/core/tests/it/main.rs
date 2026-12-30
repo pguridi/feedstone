@@ -2,6 +2,7 @@
 
 mod address;
 mod ai;
+mod ai_connect;
 mod catalogue;
 mod comments;
 mod common;
@@ -10,9 +11,11 @@ mod convert;
 mod extraction;
 mod fetch;
 mod folders;
+mod gate;
 mod home;
 mod images;
 mod key;
+mod ledger;
 mod link_sources;
 mod lists;
 mod look;
@@ -23,6 +26,7 @@ mod metadata;
 mod opml;
 mod pages;
 mod pipeline;
+mod private;
 mod proxy;
 mod refresh;
 mod replace;

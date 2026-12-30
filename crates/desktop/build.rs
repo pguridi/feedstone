@@ -72,6 +72,16 @@ const COMMANDS: &[&str] = &[
     "server_feeds",
     "answer_gone_feeds",
     "answer_new_feeds",
+    "ai_status",
+    "connect_ai",
+    "disconnect_ai",
+    "ai_models",
+    "test_ai",
+    "retry_ai",
+    "choose_ai_model",
+    "set_ai_automatic",
+    "set_ai_limit",
+    "set_feed_ai",
 ];
 
 fn main() {

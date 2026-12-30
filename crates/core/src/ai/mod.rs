@@ -1,8 +1,12 @@
-//! Asks an AI for a feature. Nothing here touches the network yet.
+//! Asks an AI for a feature. The way to it is [`gate::Gate::run`], and there is no other.
 
+pub mod connect;
 pub mod format;
+pub mod gate;
+pub mod job;
 pub mod prices;
 pub mod schema;
+mod text;
 
 /// The rules of a job. Everything in it is a word of the app and none of an article: text that came from
 /// outside does not live as long as `'static`.

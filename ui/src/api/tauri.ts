@@ -1,7 +1,7 @@
 import { type InvokeArgs, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Api } from ".";
-import { toErrorCode, toSyncError, toUpdateError } from "./errors";
+import { toAiError, toErrorCode, toSyncError, toUpdateError } from "./errors";
 
 /** Rust answers with a code. Tauri itself answers with a sentence, for example to a refused call. */
 const caller = (toCode: (error: unknown) => string) =>
@@ -13,6 +13,7 @@ const caller = (toCode: (error: unknown) => string) =>
 const call = caller(toErrorCode);
 const callUpdates = caller(toUpdateError);
 const callSync = caller(toSyncError);
+const callAi = caller(toAiError);
 
 function hear(event: string, callback: () => void) {
   const listening = listen(event, callback);
@@ -88,6 +89,17 @@ export const tauriApi: Api = {
   syncStatus: () => callSync("sync_status"),
   connectServer: (address, name, password) => callSync("connect_server", { address, name, password }),
   disconnectServer: () => callSync("disconnect_server"),
+  aiStatus: () => callAi("ai_status"),
+  connectAi: (provider, key, address = null, replaces = null) =>
+    callAi("connect_ai", { provider, key, address, replaces }),
+  disconnectAi: (id) => callAi("disconnect_ai", { id }),
+  aiModels: (id) => callAi("ai_models", { id }),
+  testAi: (id, model) => callAi("test_ai", { id, model }),
+  retryAi: (id) => callAi("retry_ai", { id }),
+  chooseAiModel: (job, connection, model) => callAi("choose_ai_model", { job, connection, model }),
+  setAiAutomatic: (job, automatic) => callAi("set_ai_automatic", { job, automatic }),
+  setAiLimit: (limit) => callAi("set_ai_limit", { limit }),
+  setFeedAi: (id, allowed) => callAi("set_feed_ai", { id, allowed }),
   compareServer: () => callSync("compare_server"),
   chooseFirstSync: (connection, choice, seen) => callSync("choose_first_sync", { connection, choice, seen }),
   serverFeeds: () => callSync("server_feeds"),

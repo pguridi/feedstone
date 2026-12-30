@@ -1,21 +1,21 @@
 //! Connecting, disconnecting and asking, with secrets in memory and servers on this computer.
 
 use std::fs;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::task::{Context, Waker};
 use std::time::Duration;
 
-use feedstone_core::fetch::{FetchError, ServerError};
+use feedstone_core::fetch::{AddressError, FetchError, ServerError, server_address};
 use feedstone_core::secrets::{InMemory, Secret, SecretError, SecretId, SecretKind, Secrets};
 use feedstone_core::store::{NewServer, Server, Stop, Store};
 use feedstone_core::sync::connect::{
-    ConnectError, Connections, NewLogin, SyncError, Tried, better_address, server_address,
+    ConnectError, Connections, NewLogin, SyncError, Tried, better_address,
 };
 use feedstone_core::sync::protocol::{Kind, feeds};
 use wiremock::matchers::path;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use crate::common::{TestFolder, TestStore};
+use crate::common::{Asking, TestFolder, TestStore, answer};
 
 pub(super) const FRESHRSS: &str = include_str!("freshrss/login.txt");
 pub(super) const MINIFLUX: &str = include_str!("miniflux/login.txt");
@@ -143,14 +143,6 @@ fn text(body: &str) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_string(body)
 }
 
-/// What is mounted later wins.
-async fn answer(server: &MockServer, at: &str, answer: ResponseTemplate) {
-    let count = server.received_requests().await.unwrap().len();
-    let priority = u8::try_from(200 - count).unwrap();
-    let mock = Mock::given(path(at)).respond_with(answer);
-    mock.with_priority(priority).mount(server).await;
-}
-
 async fn a_reader(login: &str) -> MockServer {
     let server = MockServer::start().await;
     for (at, body) in [
@@ -167,43 +159,6 @@ async fn a_reader(login: &str) -> MockServer {
 async fn count(server: &MockServer, at: &str) -> usize {
     let received = server.received_requests().await.unwrap();
     received.iter().filter(|sent| sent.url.path() == at).count()
-}
-
-/// Something that happens while the system asks the user whether a password may be stored.
-struct Asking<'a> {
-    secrets: &'a InMemory,
-    meanwhile: Mutex<Option<Box<dyn FnOnce() + Send + 'a>>>,
-}
-
-impl<'a> Asking<'a> {
-    fn new(secrets: &'a InMemory, meanwhile: impl FnOnce() + Send + 'a) -> Asking<'a> {
-        Asking {
-            secrets,
-            meanwhile: Mutex::new(Some(Box::new(meanwhile))),
-        }
-    }
-
-    fn ask(&self) {
-        if let Some(meanwhile) = self.meanwhile.lock().unwrap().take() {
-            meanwhile();
-        }
-    }
-}
-
-impl Secrets for Asking<'_> {
-    fn set(&self, id: &SecretId, secret: &Secret) -> Result<(), SecretError> {
-        self.ask();
-        self.secrets.set(id, secret)
-    }
-
-    fn get(&self, id: &SecretId) -> Result<Option<Secret>, SecretError> {
-        self.ask();
-        self.secrets.get(id)
-    }
-
-    fn delete(&self, id: &SecretId) -> Result<(), SecretError> {
-        self.secrets.delete(id)
-    }
 }
 
 #[tokio::test]
@@ -761,7 +716,7 @@ fn an_address_is_read_as_it_is_typed() {
     }
     let long = format!("https://reader.example/{}", "a".repeat(500));
     for typed in ["", "reader.example", "mailto:a@b.example", "data:,a", &long] {
-        assert_eq!(server_address(typed), Err(ServerError::BadAddress));
+        assert_eq!(server_address(typed), Err(AddressError::BadAddress));
     }
 }
 

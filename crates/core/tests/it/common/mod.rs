@@ -5,12 +5,15 @@ use jiff::{SignedDuration, Timestamp};
 use std::collections::HashMap;
 use std::fs;
 use std::ops::Range;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex};
 
+use feedstone_core::ai::gate::Clock;
 use feedstone_core::blocks::{Block, BlockKind, Inline, plain_text};
 use feedstone_core::catalogue::{CatalogueFeed, feeds};
 use feedstone_core::extract::metadata::{ArticleDate, Metadata, Origin, Sourced};
+use feedstone_core::secrets::{InMemory, Secret, SecretError, SecretId, Secrets};
 use feedstone_core::sources::Audio;
+use feedstone_core::store::ai::{AiLimit, AiSession, JobKind, ModelChoice, Moment};
 use feedstone_core::store::{
     Article, FeedError, FeedInfo, FeedTopic, FeedVersion, FetchState, NewItem, NewPage, Saved,
     Store, StoreError,
@@ -19,13 +22,29 @@ use rusqlite::Connection;
 use rusqlite::types::Value;
 use url::Url;
 use uuid::Uuid;
-use wiremock::matchers::any;
-use wiremock::{Mock, MockServer, Respond};
+use wiremock::matchers::{any, path};
+use wiremock::{Mock, MockServer, Respond, ResponseTemplate};
 
 mod folder;
 pub use folder::TestFolder;
 
 pub const STORY: &str = "https://news.example/story";
+
+/// Numbers that look random and are the same each time.
+pub struct Dice(pub u64);
+
+impl Dice {
+    pub fn below(&mut self, end: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 16) % end
+    }
+
+    pub fn one_in(&mut self, n: u64) -> bool {
+        self.below(n) == 0
+    }
+}
 
 /// A server that answers so to every request.
 pub async fn serving(answer: impl Respond + 'static) -> MockServer {
@@ -38,6 +57,49 @@ pub async fn serving(answer: impl Respond + 'static) -> MockServer {
 pub struct TestStore {
     pub store: Store,
     pub folder: TestFolder,
+}
+
+/// Changes about the AI as if the user agreed to them, whatever they saw.
+pub trait Agreed {
+    fn pick_ai(&self, job: JobKind, id: Uuid, model: &ModelChoice) -> Result<(), StoreError>;
+    fn set_ai_automatic(&self, job: JobKind, automatic: bool) -> Result<(), StoreError>;
+    fn set_ai_month_limit(&self, most: u64) -> Result<(), StoreError>;
+    fn set_ai_token_limit(&self, id: Uuid, most: Option<u64>) -> Result<(), StoreError>;
+}
+
+impl Agreed for Store {
+    fn pick_ai(&self, job: JobKind, id: Uuid, model: &ModelChoice) -> Result<(), StoreError> {
+        let before = self.ai_choice(job)?;
+        assert!(self.choose_ai(job, before.as_ref(), ai_session(self, id)?, model)?);
+        Ok(())
+    }
+
+    fn set_ai_automatic(&self, job: JobKind, automatic: bool) -> Result<(), StoreError> {
+        if !automatic {
+            return self.stop_ai_automatic(job);
+        }
+        let choice = self.ai_choice(job)?.ok_or(StoreError::NotFound)?;
+        let session = ai_session(self, choice.connection)?;
+        assert!(self.start_ai_automatic(job, &choice, session)?);
+        Ok(())
+    }
+
+    fn set_ai_month_limit(&self, most: u64) -> Result<(), StoreError> {
+        assert!(self.set_ai_limit(AiLimit::Dollars(most), true)?);
+        Ok(())
+    }
+
+    fn set_ai_token_limit(&self, id: Uuid, most: Option<u64>) -> Result<(), StoreError> {
+        let connection = id;
+        assert!(self.set_ai_limit(AiLimit::Tokens { connection, most }, true)?);
+        Ok(())
+    }
+}
+
+fn ai_session(store: &Store, id: Uuid) -> Result<AiSession, StoreError> {
+    let all = store.ai_connections(Timestamp::now())?;
+    let found = all.iter().find(|one| one.id == id);
+    found.map(|one| one.session()).ok_or(StoreError::NotFound)
 }
 
 /// The file of a store that was just made. Each test starts with a copy, because Windows is slow at
@@ -247,6 +309,20 @@ pub fn days_ago(days: i64) -> Timestamp {
     Timestamp::now() - SignedDuration::from_hours(24 * days)
 }
 
+/// The migration of the AI, whatever its number.
+macro_rules! take_back_ai {
+    () => {
+        "
+    DROP TABLE ai_day;
+    DROP TABLE ai_usage;
+    DROP TABLE ai_choice;
+    DROP TABLE ai_model;
+    DROP TABLE ai_connection;
+    DROP TABLE ai_budget;
+    ALTER TABLE subscription DROP COLUMN ai_allowed;"
+    };
+}
+
 /// Takes back migrations 16 and 17: their tables, and the new columns of tables that existed before.
 macro_rules! take_back_16 {
     () => {
@@ -264,10 +340,10 @@ macro_rules! take_back_16 {
     };
 }
 
-/// Takes back migrations 15 to 17.
+/// Takes back migrations 15 to 17, and that of the AI.
 macro_rules! take_back_15 {
     () => {
-        concat!(take_back_16!(), "DROP TABLE feed_owner;")
+        concat!(take_back_ai!(), take_back_16!(), "DROP TABLE feed_owner;")
     };
 }
 
@@ -562,4 +638,85 @@ pub fn all(sql: &Connection) -> Vec<(String, Vec<Vec<Value>>)> {
         .iter()
         .map(|name| (name.clone(), rows(name)))
         .collect()
+}
+
+/// A clock in UTC that a test can change.
+#[derive(Clone)]
+pub struct Hand(Arc<Mutex<Timestamp>>);
+
+impl Hand {
+    pub fn at(now: &str) -> Hand {
+        Hand(Arc::new(Mutex::new(now.parse().unwrap())))
+    }
+
+    pub fn now(&self) -> Timestamp {
+        *self.0.lock().unwrap()
+    }
+
+    pub fn set(&self, now: Timestamp) {
+        *self.0.lock().unwrap() = now;
+    }
+
+    pub fn pass(&self, time: SignedDuration) {
+        self.set(self.now() + time);
+    }
+}
+
+impl Clock for Hand {
+    fn moment(&self) -> Moment {
+        let now = self.now();
+        Moment {
+            now,
+            today: now.to_string()[..10].parse().unwrap(),
+        }
+    }
+
+    fn start_of(&self, day: Date) -> Timestamp {
+        format!("{day}T00:00:00Z").parse().unwrap()
+    }
+}
+
+/// What is mounted later wins.
+pub async fn answer(server: &MockServer, at: &str, answer: ResponseTemplate) {
+    let count = server.received_requests().await.unwrap().len();
+    let priority = u8::try_from(200 - count).unwrap();
+    let mock = Mock::given(path(at)).respond_with(answer);
+    mock.with_priority(priority).mount(server).await;
+}
+
+/// Something that happens while the system asks the user about a secret.
+pub struct Asking<'a> {
+    secrets: &'a InMemory,
+    meanwhile: Mutex<Option<Box<dyn FnOnce() + Send + 'a>>>,
+}
+
+impl<'a> Asking<'a> {
+    pub fn new(secrets: &'a InMemory, meanwhile: impl FnOnce() + Send + 'a) -> Asking<'a> {
+        Asking {
+            secrets,
+            meanwhile: Mutex::new(Some(Box::new(meanwhile))),
+        }
+    }
+
+    fn ask(&self) {
+        if let Some(meanwhile) = self.meanwhile.lock().unwrap().take() {
+            meanwhile();
+        }
+    }
+}
+
+impl Secrets for Asking<'_> {
+    fn set(&self, id: &SecretId, secret: &Secret) -> Result<(), SecretError> {
+        self.ask();
+        self.secrets.set(id, secret)
+    }
+
+    fn get(&self, id: &SecretId) -> Result<Option<Secret>, SecretError> {
+        self.ask();
+        self.secrets.get(id)
+    }
+
+    fn delete(&self, id: &SecretId) -> Result<(), SecretError> {
+        self.secrets.delete(id)
+    }
 }

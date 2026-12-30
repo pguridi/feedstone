@@ -8,16 +8,19 @@ mod messages;
 mod responses;
 
 use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::prices::Prices;
 use super::schema::{Schema, strict};
 use super::{Rules, Use};
 use crate::extract::metadata::plain;
+use crate::store::ai::Provider;
 
 /// More tokens than any request can use, and few enough that sums and the database hold them.
 const MOST_TOKENS: u64 = 1_000_000_000;
-const MAX_MODELS: usize = 1_000;
+/// The most models of a list. The rest is cut.
+pub(crate) const MAX_MODELS: usize = 1_000;
 /// The longest name of a model, in characters.
 const MAX_NAME: usize = 200;
 /// What the schema is called where it needs a name.
@@ -66,8 +69,8 @@ pub struct Model {
 }
 
 /// What a model takes about its thinking. With [`Thinking::Low`] and [`Thinking::Unknown`] an answer needs
-/// room for it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// room for it. The ledger stores these names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Thinking {
     /// It never thinks, and nothing is said about it.
     Never,
@@ -160,6 +163,17 @@ pub enum Fault {
 #[error("a list of models that cannot be read")]
 pub struct Unreadable;
 
+impl From<Provider> for Format {
+    fn from(provider: Provider) -> Format {
+        match provider {
+            Provider::OpenAi => Format::OpenAi,
+            Provider::Anthropic => Format::Anthropic,
+            Provider::OpenRouter => Format::OpenRouter,
+            Provider::Own => Format::Own,
+        }
+    }
+}
+
 impl Format {
     /// Where requests go, below the address of the provider.
     pub fn path(self) -> &'static str {
@@ -196,6 +210,15 @@ impl Format {
             Format::Anthropic => messages::highest(prices),
             Format::OpenRouter => chat::highest(prices),
         }
+    }
+
+    /// Whether a request with this many tokens is too long for the model, when its list says how long one can be.
+    pub fn is_too_long(self, model: &Model, input: u64, answer: u64) -> bool {
+        let counted = match self {
+            Format::OpenRouter => input.saturating_add(answer),
+            Format::OpenAi | Format::Anthropic | Format::Own => input,
+        };
+        model.longest_input.is_some_and(|most| counted > most)
     }
 
     /// The body of a request, as JSON.
@@ -240,11 +263,17 @@ impl Format {
             Format::OpenRouter => chat::model,
             Format::Own => chat::own_model,
         };
-        Ok(list.iter().filter_map(read).take(MAX_MODELS).collect())
+        let models: Vec<_> = list.iter().filter_map(read).take(MAX_MODELS).collect();
+        // A list of which nothing can be read has another form now. It must not look as if all models were gone.
+        match models.is_empty() && !list.is_empty() {
+            true => Err(Unreadable),
+            false => Ok(models),
+        }
     }
 
     /// Reads an answer with any other status. What the provider names decides first, then the status.
-    pub fn error(self, status: u16, body: &[u8]) -> Fault {
+    /// `should_retry` is its header `x-should-retry`.
+    pub fn error(self, status: u16, body: &[u8], should_retry: Option<bool>) -> Fault {
         let body = strict(body).unwrap_or_default();
         let named = match self {
             Format::OpenAi => responses::fault(status, &body),
@@ -253,6 +282,8 @@ impl Format {
             Format::Own => None,
         };
         named.unwrap_or(match status {
+            // OpenRouter says so that the request alone is above a limit of tokens for each minute.
+            429 if self == Format::OpenRouter && should_retry == Some(false) => Fault::TooLarge,
             401 => Fault::KeyRefused,
             402 => Fault::NoMoney { until: None },
             404 => Fault::ModelGone,

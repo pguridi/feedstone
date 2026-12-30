@@ -2,7 +2,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { sampleApi } from "./sample";
 import { tauriApi } from "./tauri";
 import type {
-  ArticleView, CardPictures, Catalogue, Comparison, Connecting, DoneAll, ErrorCode, ExportReport, FeedInfo, FeedTopic, FirstChoice, FirstSync, Home, ImportReport, Interval, ListId, ListPage,
+  AiJobKind, AiLimit, AiModels, AiProvider, AiStatus, ArticleView, CardPictures, Catalogue, Comparison, Connecting, DoneAll, ErrorCode, ExportReport, FeedInfo, FeedTopic, FirstChoice, FirstSync, Home, ImportReport, Interval, ListId, ListPage,
   LookEntry, Page, Podcast, Replaced, Replacement, SearchPage, ServerFeeds, Settings, SyncStatus, TakenFeeds, Topics, TreeNode, Unread, UpdateInfo, VersionInfo,
 } from "./types";
 
@@ -172,6 +172,35 @@ export interface Api {
   connectServer(address: string, name: string, password: string): Promise<Connecting | null>;
   /** The server is forgotten also when this rejects: then its password may be left. */
   disconnectServer(): Promise<void>;
+  /**
+   * The commands of the AI reject with an `AiErrorCode`, and only a local build offers them: the others refuse with
+   * `not_allowed`. What lets an AI do more asks in a dialog of the system. Those that resolve to a boolean give
+   * false when the user refuses there, or changed the same thing meanwhile.
+   */
+  aiStatus(): Promise<AiStatus>;
+  /**
+   * Asks before the key goes anywhere. `address` is only for "own", where the key can be `null`; `replaces` is the ID
+   * of an own connection that this one takes the place of, whose key is deleted then. `null` when the user refuses, or
+   * connects or disconnects again meanwhile.
+   */
+  connectAi(
+    provider: AiProvider, key: string | null, address?: string | null, replaces?: string | null,
+  ): Promise<Connecting | null>;
+  /** The AI is disconnected also when this rejects: then its key may be left. */
+  disconnectAi(id: string): Promise<void>;
+  /** Asks the provider. When that fails, these are the models of the last time, with the `problem`. */
+  aiModels(id: string): Promise<AiModels>;
+  /** Sends one fixed sentence, and never an article. Rejects when the model cannot answer. */
+  testAi(id: string, model: string): Promise<boolean>;
+  /** "Try again", whatever the connection waits for. */
+  retryAi(id: string): Promise<void>;
+  /** Tests the model first, and keeps the choice of before when it fails. `null` is "Auto", which does nothing yet. */
+  chooseAiModel(job: AiJobKind, connection: string, model: string | null): Promise<boolean>;
+  setAiAutomatic(job: AiJobKind, automatic: boolean): Promise<boolean>;
+  /** Only a limit that is raised asks. */
+  setAiLimit(limit: AiLimit): Promise<boolean>;
+  /** For a feed of `AiStatus.feeds`. Only allowing asks. */
+  setFeedAi(id: string, allowed: boolean): Promise<boolean>;
   /**
    * What both sides have, for the choice that `needsChoice` asks for. It asks the server, which can take half a
    * minute, and changes nothing. Rejects with `waits` when the user has to do something else first.

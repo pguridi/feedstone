@@ -1,9 +1,14 @@
 import { expect, test } from "vitest";
+import { aiErrorCodes } from "../src/api/errors";
 import { languages } from "../src/i18n";
 import { localeProblems } from "./locale-problems";
 
 test("all languages have the same keys and placeholders", () => {
   expect(localeProblems(languages)).toEqual([]);
+});
+
+test.each(Object.entries(languages))("each code of the AI has a text in %s, and each text a code", (_id, texts) => {
+  expect(Object.keys(texts.ai.errors).sort()).toEqual([...aiErrorCodes].sort());
 });
 
 test("a missing key is reported in the language that lacks it", () => {

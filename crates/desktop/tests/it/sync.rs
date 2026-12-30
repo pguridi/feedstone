@@ -29,22 +29,22 @@ const FRESHRSS: &str = "SID=ana/tok3n\nLSID=null\nAuth=ana/tok3n\n";
 const LOGIN: &str = "/accounts/ClientLogin";
 
 /// The app with what the test controls.
-struct Synced {
-    window: WebviewWindow<MockRuntime>,
+pub struct Synced {
+    pub window: WebviewWindow<MockRuntime>,
     _app: App<MockRuntime>,
-    dialogs: Arc<Answers>,
-    secrets: Arc<InMemory>,
+    pub dialogs: Arc<Answers>,
+    pub secrets: Arc<InMemory>,
     /// The names and contents of all events of ours.
-    events: Arc<Mutex<Vec<String>>>,
-    folder: Folder,
+    pub events: Arc<Mutex<Vec<String>>>,
+    pub folder: Folder,
 }
 
 impl Synced {
-    fn new() -> Synced {
+    pub fn new() -> Synced {
         Self::open("dev.feedstone.app.local", Folder::new(), Arc::default())
     }
 
-    fn open(identifier: &str, folder: Folder, secrets: Arc<InMemory>) -> Synced {
+    pub fn open(identifier: &str, folder: Folder, secrets: Arc<InMemory>) -> Synced {
         let dialogs = Arc::new(Answers::default());
         dialogs.agree(true);
         Self::with(
@@ -57,7 +57,7 @@ impl Synced {
         )
     }
 
-    fn with(
+    pub fn with(
         identifier: &str,
         folder: Folder,
         secrets: Arc<InMemory>,
@@ -93,14 +93,14 @@ impl Synced {
         }
     }
 
-    fn restart(self) -> Synced {
+    pub fn restart(self) -> Synced {
         let Synced {
             folder, secrets, ..
         } = self;
         Self::open("dev.feedstone.app.local", folder, secrets)
     }
 
-    fn call(&self, command: &str, args: Value) -> Result<Value, Value> {
+    pub fn call(&self, command: &str, args: Value) -> Result<Value, Value> {
         call(&self.window, command, args)
     }
 
@@ -157,7 +157,7 @@ fn freshrss() -> MockServer {
     server
 }
 
-fn hits(server: &MockServer) -> usize {
+pub fn hits(server: &MockServer) -> usize {
     wait(server.received_requests()).unwrap().len()
 }
 

@@ -78,6 +78,16 @@
     "allow-server-feeds",
     "allow-answer-gone-feeds",
     "allow-answer-new-feeds",
+    "allow-ai-status",
+    "allow-connect-ai",
+    "allow-disconnect-ai",
+    "allow-ai-models",
+    "allow-test-ai",
+    "allow-retry-ai",
+    "allow-choose-ai-model",
+    "allow-set-ai-automatic",
+    "allow-set-ai-limit",
+    "allow-set-feed-ai",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

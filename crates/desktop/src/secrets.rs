@@ -5,7 +5,9 @@ use std::{
     thread,
 };
 
-use feedstone_core::secrets::{SecretError, Secrets};
+use feedstone_core::secrets::{Secret, SecretError, Secrets};
+use serde::{Deserialize, Deserializer};
+use serde_json::Value;
 use tauri::{
     Config,
     async_runtime::{spawn, spawn_blocking},
@@ -429,6 +431,18 @@ mod none {
     }
 }
 
+/// A password or a key from the UI. It has no `Debug`, and the error for something else does not repeat it.
+pub struct Entered(pub(crate) Option<Secret>);
+
+impl<'de> Deserialize<'de> for Entered {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match Value::deserialize(deserializer) {
+            Ok(Value::String(text)) => Ok(Entered(Secret::new(text))),
+            _ => Err(serde::de::Error::custom("not a password")),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{collections::HashSet, sync::mpsc, time::Duration};
@@ -512,5 +526,22 @@ mod tests {
         };
         assert!(waits("main").is_err());
         assert_eq!(waits("other").unwrap(), Ok(()));
+    }
+
+    /// Tauri shows the error of an argument to the page.
+    #[test]
+    fn what_is_no_password_is_not_repeated() {
+        for wrong in [r#"["hunter2"]"#, r#"{"hunter2":1}"#, "4242", "null", "true"] {
+            let error = serde_json::from_str::<Entered>(wrong).err().unwrap();
+            let error = error.to_string();
+            assert!(
+                !error.contains("hunter2") && !error.contains("4242"),
+                "{error}"
+            );
+        }
+        let empty: Entered = serde_json::from_str("\"\"").ok().unwrap();
+        assert!(empty.0.is_none());
+        let good: Entered = serde_json::from_str("\"hunter2\"").ok().unwrap();
+        assert_eq!(good.0.unwrap().reveal(), "hunter2");
     }
 }

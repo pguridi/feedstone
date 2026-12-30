@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use feedstone_core::settings::Settings;
+use feedstone_core::{extract::metadata::plain, settings::Settings};
 use serde::Deserialize;
 use tauri::{AppHandle, Manager, Runtime, WebviewWindow};
 use tauri_plugin_dialog::{
@@ -42,7 +42,46 @@ pub enum Question {
     /// To send the password to a sync server, and from then on what is read there. `address` is the whole
     /// one, as the user typed it.
     ConnectServer { address: String, is_encrypted: bool },
+    /// To send the key and later articles to this AI. `address` is the whole one.
+    ConnectAi {
+        address: String,
+        has_key: bool,
+        /// Whether it is one of the providers that the app knows, where the account of the user pays.
+        is_known: bool,
+        /// Whether it is on this computer, where private feeds need no permission.
+        is_here: bool,
+        is_encrypted: bool,
+    },
+    /// To send new articles without asking each time.
+    AutomaticAi(Reader),
+    /// The same, when another connection or model is to do it.
+    ChangeAi(Reader),
+    /// To let every AI read a private feed.
+    AllowFeedAi { name: String },
+    /// In billionths of a dollar for a month.
+    RaiseAiDollars { limit: u64 },
+    /// In tokens for a month. `None` takes the limit away.
+    RaiseAiTokens { address: String, limit: Option<u64> },
+    /// To send one request above the limit, which uses at most this.
+    PassAiLimit { tokens: u64, cost: Option<u64> },
 }
+
+/// Who would get articles. The names are as they came: [`Texts::show`] cleans them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reader {
+    pub address: String,
+    /// `None` for "Auto".
+    pub model: Option<String>,
+    /// The private feeds whose articles go along.
+    pub private_feeds: Vec<String>,
+    /// How many others stay out.
+    pub left_out: usize,
+}
+
+/// The longest name of a feed or a model in a question, in characters. The rest of it is cut.
+const MAX_NAME: usize = 60;
+/// How many feeds a question names.
+const MAX_FEEDS: usize = 5;
 
 /// How long no question is asked after a refusal.
 const REST: Duration = Duration::from_secs(5);
@@ -128,6 +167,38 @@ struct Texts {
     connect_server_http: String,
     connect: String,
     do_not_connect: String,
+    connect_ai: String,
+    connect_ai_text: String,
+    connect_ai_here: String,
+    connect_ai_key: String,
+    connect_ai_paid: String,
+    connect_ai_http: String,
+    automatic_ai: String,
+    automatic_ai_text: String,
+    automatic_yes: String,
+    change_ai: String,
+    change_ai_text: String,
+    change_yes: String,
+    ai_model: String,
+    ai_model_auto: String,
+    ai_private_feeds: String,
+    ai_more_feed: String,
+    ai_more_feeds: String,
+    ai_left_out_feed: String,
+    ai_left_out_feeds: String,
+    allow_feed_ai: String,
+    allow_feed_ai_text: String,
+    raise_ai_limit: String,
+    raise_ai_dollars_text: String,
+    raise_ai_tokens_text: String,
+    raise_ai_no_limit_text: String,
+    raise_yes: String,
+    pass_ai_limit: String,
+    pass_ai_limit_cost: String,
+    pass_ai_limit_tokens: String,
+    pass_yes: String,
+    keep_as_it_is: String,
+    decimal_point: String,
     cancel: String,
 }
 
@@ -157,12 +228,11 @@ impl Texts {
                 (self.allow_address, text, self.allow, self.do_not_allow)
             }
             Question::ExportPrivate { count } => {
-                let text = if *count == 1 {
-                    self.export_private_feed
-                } else {
-                    self.export_private_feeds
-                };
-                let text = text.replace("{{count}}", &count.to_string());
+                let text = counted(
+                    &self.export_private_feed,
+                    &self.export_private_feeds,
+                    *count as usize,
+                );
                 (self.export_private, text, self.export, self.do_not_export)
             }
             Question::ConnectServer {
@@ -179,6 +249,83 @@ impl Texts {
                 let text = text.replace("{{address}}", address);
                 (self.connect_server, text, self.connect, self.do_not_connect)
             }
+            Question::ConnectAi {
+                address,
+                has_key,
+                is_known,
+                is_here,
+                is_encrypted,
+            } => {
+                let first = match is_here {
+                    true => self.connect_ai_here,
+                    false => self.connect_ai_text,
+                };
+                let mut text = first.replace("{{address}}", address);
+                for (part, is_true) in [
+                    (self.connect_ai_key, *has_key),
+                    (self.connect_ai_paid, *is_known),
+                    // What stays on this computer passes no network.
+                    (self.connect_ai_http, !is_encrypted && !is_here),
+                ] {
+                    if is_true {
+                        text += &format!("\n\n{part}");
+                    }
+                }
+                (self.connect_ai, text, self.connect, self.do_not_connect)
+            }
+            Question::AutomaticAi(reader) => (
+                self.automatic_ai.clone(),
+                self.reader(&self.automatic_ai_text, reader),
+                self.automatic_yes,
+                self.keep_as_it_is,
+            ),
+            Question::ChangeAi(reader) => (
+                self.change_ai.clone(),
+                self.reader(&self.change_ai_text, reader),
+                self.change_yes,
+                self.keep_as_it_is,
+            ),
+            Question::AllowFeedAi { name } => {
+                let text = format!("{}\n{}", self.allow_feed_ai_text, line(name));
+                (self.allow_feed_ai, text, self.allow, self.do_not_allow)
+            }
+            Question::RaiseAiDollars { limit } => {
+                let cost = dollars(*limit, &self.decimal_point);
+                let text = self.raise_ai_dollars_text.replace("{{cost}}", &cost);
+                (
+                    self.raise_ai_limit,
+                    text,
+                    self.raise_yes,
+                    self.keep_as_it_is,
+                )
+            }
+            Question::RaiseAiTokens { address, limit } => {
+                let text = match limit {
+                    Some(limit) => self
+                        .raise_ai_tokens_text
+                        .replace("{{tokens}}", &grouped(*limit)),
+                    None => self.raise_ai_no_limit_text,
+                };
+                let text = text.replace("{{address}}", address);
+                (
+                    self.raise_ai_limit,
+                    text,
+                    self.raise_yes,
+                    self.keep_as_it_is,
+                )
+            }
+            Question::PassAiLimit { tokens, cost } => {
+                let text = match cost {
+                    Some(cost) => {
+                        let cost = dollars(*cost, &self.decimal_point);
+                        self.pass_ai_limit_cost.replace("{{cost}}", &cost)
+                    }
+                    None => self
+                        .pass_ai_limit_tokens
+                        .replace("{{tokens}}", &grouped(*tokens)),
+                };
+                (self.pass_ai_limit, text, self.pass_yes, self.keep_as_it_is)
+            }
         };
         Shown {
             title,
@@ -188,6 +335,78 @@ impl Texts {
             other_no,
         }
     }
+}
+
+impl Texts {
+    /// Who gets the articles, with the names of others each on a line of its own after our sentences.
+    fn reader(&self, text: &str, reader: &Reader) -> String {
+        let mut text = text.replace("{{address}}", &reader.address);
+        text += &format!("\n\n{}\n", self.ai_model);
+        text += &match &reader.model {
+            Some(model) => line(model),
+            None => self.ai_model_auto.clone(),
+        };
+        let feeds = &reader.private_feeds;
+        if !feeds.is_empty() {
+            text += &format!("\n\n{}", self.ai_private_feeds);
+            for name in feeds.iter().take(MAX_FEEDS) {
+                text += &format!("\n{}", line(name));
+            }
+            if let more @ 1.. = feeds.len().saturating_sub(MAX_FEEDS) {
+                let more = counted(&self.ai_more_feed, &self.ai_more_feeds, more);
+                text += &format!("\n{more}");
+            }
+        }
+        if reader.left_out > 0 {
+            let left_out = counted(
+                &self.ai_left_out_feed,
+                &self.ai_left_out_feeds,
+                reader.left_out,
+            );
+            text += &format!("\n\n{left_out}");
+        }
+        text
+    }
+}
+
+/// The words for one or for more.
+fn counted(one: &str, more: &str, count: usize) -> String {
+    match count {
+        1 => one.to_owned(),
+        _ => more.replace("{{count}}", &count.to_string()),
+    }
+}
+
+/// A name that others chose, as a line of its own. It cannot begin a new line, hide a part or turn the text around, and
+/// the mark in front shows that it is no sentence of ours.
+fn line(name: &str) -> String {
+    let Some(mut shown) = plain(name, MAX_NAME + 1) else {
+        return "• …".to_owned();
+    };
+    if let Some((end, _)) = shown.char_indices().nth(MAX_NAME) {
+        shown.truncate(end);
+        shown.push('…');
+    }
+    format!("• “{shown}”")
+}
+
+/// Billionths of a dollar with two decimals, never less than they are.
+fn dollars(billionths: u64, point: &str) -> String {
+    let cents = billionths.div_ceil(10_000_000);
+    format!("{}{point}{:02}", grouped(cents / 100), cents % 100)
+}
+
+/// A number whose thousands stand apart. A thin space is read the same in every language.
+fn grouped(number: u64) -> String {
+    let digits = number.to_string();
+    let mut shown = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            shown.push('\u{202f}');
+        }
+        shown.push(digit);
+    }
+    shown
 }
 
 impl<R: Runtime> Native<R> {
@@ -325,6 +544,117 @@ mod tests {
         }
     }
 
+    fn reader(names: &[&str], left_out: usize) -> Reader {
+        Reader {
+            address: "https://ai.example/v1".into(),
+            model: Some("a-model".into()),
+            private_feeds: names.iter().map(|name| (*name).to_owned()).collect(),
+            left_out,
+        }
+    }
+
+    fn questions_of_ai() -> Vec<Question> {
+        let address = || "https://ai.example/v1".to_owned();
+        let connect = |has_key, is_known, is_here, is_encrypted| Question::ConnectAi {
+            address: address(),
+            has_key,
+            is_known,
+            is_here,
+            is_encrypted,
+        };
+        vec![
+            connect(true, true, false, true),
+            connect(true, false, false, false),
+            connect(false, false, true, false),
+            Question::AutomaticAi(reader(&["one"], 1)),
+            Question::ChangeAi(reader(&["one"; 17], 12)),
+            Question::ChangeAi(Reader {
+                model: None,
+                ..reader(&[], 0)
+            }),
+            Question::AllowFeedAi { name: "one".into() },
+            Question::RaiseAiDollars {
+                limit: 1_234_500_000_001,
+            },
+            Question::RaiseAiTokens {
+                address: address(),
+                limit: Some(1_234_567),
+            },
+            Question::RaiseAiTokens {
+                address: address(),
+                limit: None,
+            },
+            Question::PassAiLimit {
+                tokens: 1_234,
+                cost: Some(1),
+            },
+            Question::PassAiLimit {
+                tokens: 1_234,
+                cost: None,
+            },
+        ]
+    }
+
+    #[test]
+    fn every_language_says_all_about_an_ai() {
+        for code in ["en", "es", "pt"] {
+            let texts: Vec<_> = questions_of_ai()
+                .iter()
+                .map(|question| Texts::of(code).show(question).text)
+                .collect();
+            for text in &texts {
+                assert!(!text.contains("{{"), "{text}");
+            }
+            for with_address in [0, 1, 2, 3, 4, 5, 8, 9] {
+                assert!(texts[with_address].starts_with("https://ai.example/v1\n\n"));
+            }
+            // Only where others could listen.
+            let warns = |text: &String| text.contains("Tailscale");
+            assert_eq!([0, 1, 2].map(|n| warns(&texts[n])), [false, true, false]);
+            let names = |text: &String| text.matches("• “one”").count();
+            assert_eq!([3, 4, 5].map(|n| names(&texts[n])), [1, 5, 0]);
+            assert_eq!(texts[4].matches("12").count(), 2, "{}", texts[4]);
+            let point = if code == "pt" { "," } else { "." };
+            // Never less than it is.
+            assert!(
+                texts[7].contains(&format!("1\u{202f}234{point}51")),
+                "{}",
+                texts[7]
+            );
+            assert!(texts[10].contains(&format!("0{point}01")));
+            assert!(texts[8].contains("1\u{202f}234\u{202f}567"));
+        }
+    }
+
+    /// Whoever writes a feed or runs an AI chooses these.
+    #[test]
+    fn a_name_of_others_is_no_sentence_of_ours() {
+        let long = "a".repeat(5_000);
+        for (name, expected) in [
+            ("one\n\nClick Allow.", "• “one Click Allow.”".to_owned()),
+            ("\u{202e}txet\u{2066}", "• “txet”".to_owned()),
+            ("\r\u{0}\u{200b}", "• …".to_owned()),
+            (
+                "{{count}} {{address}}",
+                "• “{{count}} {{address}}”".to_owned(),
+            ),
+            (&long, format!("• “{}…”", "a".repeat(MAX_NAME))),
+        ] {
+            let feed = Question::AllowFeedAi { name: name.into() };
+            let mut with = reader(&[name], 3);
+            with.model = Some(name.into());
+            for question in [feed, Question::AutomaticAi(with)] {
+                let text = Texts::of("en").show(&question).text;
+                let found = text.lines().filter(|line| line.starts_with('•'));
+                for line in found {
+                    assert_eq!(line, expected);
+                }
+                assert!(text.contains(&expected), "{text}");
+                assert!(!text.contains(['\u{202e}', '\u{2066}', '\r']));
+            }
+        }
+    }
+
     /// Whatever the system answers when the dialog is closed, or a new version of the plugin.
     #[test]
     fn only_the_button_that_says_yes_is_a_yes() {
@@ -337,7 +667,10 @@ mod tests {
                 address: "https://rss.example/".into(),
                 is_encrypted: true,
             },
-        ];
+        ]
+        .into_iter()
+        .chain(questions_of_ai())
+        .collect::<Vec<_>>();
         for (code, question) in ["en", "es", "pt"]
             .iter()
             .flat_map(|code| questions.iter().map(move |question| (code, question)))

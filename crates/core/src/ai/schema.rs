@@ -45,12 +45,27 @@ impl Schema {
     /// What the provider gets. The largest numbers and lengths are not in it, because Anthropic refuses
     /// some of them: only [`Schema::read`] checks those.
     pub fn json(&self) -> Value {
+        self.written(false)
+    }
+
+    /// The same with those numbers and lengths. It tells two schemas apart.
+    pub(super) fn with_limits(&self) -> Value {
+        self.written(true)
+    }
+
+    fn written(&self, has_limits: bool) -> Value {
+        let limited = |mut json: Value, name: &str, limit: &usize| {
+            if has_limits {
+                json[name] = json!(limit);
+            }
+            json
+        };
         match self {
             Schema::Object(fields) => {
                 let names: Vec<_> = fields.iter().map(|(name, _)| *name).collect();
                 let properties = fields
                     .iter()
-                    .map(|(name, of)| (name.to_string(), of.json()));
+                    .map(|(name, of)| (name.to_string(), of.written(has_limits)));
                 json!({
                     "type": "object",
                     "properties": properties.collect::<Map<_, _>>(),
@@ -58,9 +73,14 @@ impl Schema {
                     "additionalProperties": false,
                 })
             }
-            Schema::List { of, .. } => json!({"type": "array", "items": of.json()}),
+            Schema::List { of, max } => {
+                let json = json!({"type": "array", "items": of.written(has_limits)});
+                limited(json, "maxItems", max)
+            }
             Schema::OneOf(values) => json!({"type": "string", "enum": values}),
-            Schema::Text { .. } => json!({"type": "string"}),
+            Schema::Text { max_chars } => {
+                limited(json!({"type": "string"}), "maxLength", max_chars)
+            }
         }
     }
 

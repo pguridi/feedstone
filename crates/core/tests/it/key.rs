@@ -38,9 +38,9 @@ fn fetcher(address: &str) -> KeyFetcher {
     made(address, Reach::ThisComputer).unwrap()
 }
 
+/// A question goes the same way, but only the gate can make one: see `gate`.
 async fn ask(fetcher: &KeyFetcher, limits: Limits) -> Result<KeyAnswer, KeyError> {
-    let body = Some("{}".to_owned());
-    fetcher.ask("/chat", &[], body, limits).await
+    fetcher.list("/chat", &[], limits).await
 }
 
 async fn error(address: &str, limits: Limits) -> Option<KeyError> {
@@ -63,6 +63,7 @@ fn refusal(answer: Result<KeyAnswer, KeyError>) -> (u16, Vec<u8>, Option<Duratio
             status,
             body,
             retry_after,
+            ..
         }) => (status, body, retry_after),
         Ok(KeyAnswer::Success(_)) => panic!("a success"),
         Err(error) => panic!("{error:?}"),
@@ -79,27 +80,18 @@ async fn the_key_goes_below_the_confirmed_address() {
         let server = serving(ResponseTemplate::new(200).set_body_string("yes")).await;
         let fetcher = fetcher(&format!("{}{at}", server.uri()));
         let headers = [("anthropic-version", "2026-10-21")];
-        let body = Some(r#"{"a":1}"#.to_owned());
-        let answer = fetcher.ask("/chat/completions", &headers, body, LIMITS);
-        assert_eq!(success(answer.await), b"yes");
-        let list = fetcher.ask("/models?limit=1000&a=b_c", &[], None, LIMITS);
-        assert!(list.await.is_ok());
+        let list = fetcher.list("/models?limit=1000&a=b_c", &headers, LIMITS);
+        assert_eq!(success(list.await), b"yes");
 
-        let [asked, list] = &received(&server).await[..] else {
-            panic!("not two requests")
+        let [list] = &received(&server).await[..] else {
+            panic!("not one request")
         };
-        assert_eq!(asked.method, "POST");
-        assert_eq!(asked.url.path(), format!("{base}/chat/completions"));
-        assert_eq!(asked.headers["content-type"], "application/json");
-        assert_eq!(asked.headers["anthropic-version"], "2026-10-21");
-        assert_eq!(asked.body, br#"{"a":1}"#);
         assert_eq!(list.method, "GET");
         assert_eq!(list.url.path(), format!("{base}/models"));
         assert_eq!(list.url.query(), Some("limit=1000&a=b_c"));
+        assert_eq!(list.headers["anthropic-version"], "2026-10-21");
+        assert_eq!(list.headers["authorization"], "Bearer sk-made-up");
         assert!(list.body.is_empty());
-        for sent in [asked, list] {
-            assert_eq!(sent.headers["authorization"], "Bearer sk-made-up");
-        }
     }
 }
 
@@ -166,7 +158,7 @@ async fn no_path_leads_out_of_the_address() {
         "/chat?a=b c",
         "/chat?",
     ] {
-        let answer = fetcher.ask(path, &[], None, LIMITS).await;
+        let answer = fetcher.list(path, &[], LIMITS).await;
         assert_eq!(answer.err(), Some(KeyError::OutsideAddress), "{path:?}");
     }
     assert!(received(&server).await.is_empty());
@@ -262,10 +254,10 @@ async fn proxy_variables_get_no_key() {
     assert_eq!(received(&server).await.len(), 1);
 }
 
-/// Reads a request with the body `{}`.
+/// Reads a request.
 async fn hear(stream: &mut TcpStream) {
     let mut heard = Vec::new();
-    while !heard.ends_with(b"{}") {
+    while !heard.ends_with(b"\r\n\r\n") {
         assert_ne!(stream.read_buf(&mut heard).await.unwrap(), 0);
     }
 }
@@ -552,6 +544,27 @@ async fn retry_after_comes_first() {
     // One that says nothing hides nothing.
     let found = wait(&[reset, ("retry-after", "soon")]).await;
     assert!(found.is_some_and(|wait| wait > 500));
+}
+
+#[tokio::test]
+async fn it_is_known_whether_to_ask_again() {
+    for (value, expected) in [
+        (Some("false"), Some(false)),
+        (Some("true"), Some(true)),
+        (Some("maybe"), None),
+        (None, None),
+    ] {
+        let mut answer = ResponseTemplate::new(429);
+        if let Some(value) = value {
+            answer = answer.insert_header("x-should-retry", value);
+        }
+        let server = serving(answer).await;
+        let Ok(KeyAnswer::Error { should_retry, .. }) = ask(&fetcher(&server.uri()), LIMITS).await
+        else {
+            panic!("no error")
+        };
+        assert_eq!(should_retry, expected, "{value:?}");
+    }
 }
 
 /// Fails to compile when one of these types gets a `Debug` or `Display`: then two traits fit.
